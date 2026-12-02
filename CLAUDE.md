@@ -88,7 +88,8 @@ Communication uses `MESSAGE_TYPES` constants for all cross-context messaging:
 
 **API Interceptor** (`content/api-interceptor.js`, `content/early-injector.js`)
 - Injected at `document_start` to intercept fetch responses
-- Captures bookmark data when user visits `/i/bookmarks`
+- Captures bookmark data when user visits `/i/history` (X's History > Bookmarks tab; old client: `/i/bookmarks`)
+- Matches both `Bookmarks` (old, `x.com/i/api/graphql`) and `BookmarkTimeline` (new client, `api.x.com/graphql`) operations
 - Discovers and caches working query IDs
 
 ### Toast System
@@ -122,6 +123,8 @@ Key chrome.storage.local entries:
 - `syncToastAcknowledgedAt`: Timestamp when user acknowledged sync toast (prevents duplicates)
 - `bookmarksQueryId`: Cached GraphQL query ID for bookmarks endpoint
 - `queryIdTimestamp`: When query ID was cached (7-day expiry)
+- `bookmarksOperation`: `Bookmarks` (old client) or `BookmarkTimeline` (new client)
+- `bookmarksVariables`: Relay variables captured from X's own bookmarks request (minus count/cursor), replayed by the fetcher
 - `pendingResurfaceBookmark`: Bookmark waiting to be injected when user navigates to home feed
 - `resurfaceInterval`: User's chosen interval in minutes (default: 20)
 - `bookmarkCount`: Total synced bookmarks in database

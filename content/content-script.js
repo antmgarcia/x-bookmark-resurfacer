@@ -3,7 +3,7 @@
  * Main orchestration script for the extension
  */
 
-log('Content script loading v1.1.8');
+log('Content script loading v1.1.9');
 log('Page URL:', window.location.href);
 
 class BookmarkResurfacerContent {
@@ -85,14 +85,15 @@ class BookmarkResurfacerContent {
    */
   async shouldAutoFetch() {
     try {
-      const result = await chrome.storage.local.get(['lastAutoFetch', 'bookmarksQueryId']);
-
-      // Only auto-fetch if we have a cached query ID
-      if (!result.bookmarksQueryId) {
-        log('No cached query ID - visit bookmarks page first');
-        return false;
+      // New X client renders the bookmarks page server-side, so there's no browser request
+      // for the interceptor to catch on page load. Fetch ourselves (fallback query IDs cover
+      // the no-cached-ID case) and always sync when the user opens the bookmarks page.
+      if (this.isBookmarksPage()) {
+        log('On bookmarks page - will sync');
+        return true;
       }
 
+      const result = await chrome.storage.local.get(['lastAutoFetch']);
       const lastFetch = result.lastAutoFetch || 0;
       const hoursSinceLastFetch = (Date.now() - lastFetch) / (1000 * 60 * 60);
 
@@ -149,21 +150,14 @@ class BookmarkResurfacerContent {
           bookmarks: bookmarks
         });
 
+        const totalCount = response?.count || bookmarks.length;
         await chrome.storage.local.set({
           lastAutoFetch: Date.now(),
-          bookmarkCount: response?.count || bookmarks.length
+          bookmarkCount: totalCount
         });
 
         log('Bookmarks stored successfully');
-
-        // Trigger immediate resurface (matches intercept path behavior)
-        try {
-          await chrome.runtime.sendMessage({
-            type: MESSAGE_TYPES.TRIGGER_RESURFACE
-          });
-        } catch {
-          // Will resurface on next alarm
-        }
+        await this.onBookmarksStored(totalCount);
       } else {
         log('Auto-fetch returned no bookmarks');
       }
@@ -171,6 +165,32 @@ class BookmarkResurfacerContent {
       logError('Error during auto-fetch:', error);
     } finally {
       this.isFetching = false;
+    }
+  }
+
+  /**
+   * Shared follow-up after bookmarks are stored (intercept and auto-fetch paths)
+   */
+  async onBookmarksStored(totalCount) {
+    if (this.isBookmarksPage()) {
+      // "N bookmarks synced" toast (only once)
+      if (!this.hasShownScrollToast) {
+        this.hasShownScrollToast = true;
+        this.showScrollForMoreToast(totalCount);
+      }
+
+      // Notify other X tabs about the sync
+      try {
+        await chrome.runtime.sendMessage({ type: MESSAGE_TYPES.NOTIFY_SYNC });
+      } catch {
+        // Non-critical, continue
+      }
+    }
+
+    try {
+      await chrome.runtime.sendMessage({ type: MESSAGE_TYPES.TRIGGER_RESURFACE });
+    } catch {
+      // Will resurface on next alarm
     }
   }
 
@@ -205,9 +225,15 @@ class BookmarkResurfacerContent {
     // Handle query ID discovery
     if (message.type === 'BOOKMARK_QUERY_ID_DISCOVERED') {
       if (typeof message.queryId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(message.queryId)) return;
-      log('Query ID discovered:', message.queryId);
+      const operation = message.operationName === 'BookmarkTimeline' ? 'BookmarkTimeline' : 'Bookmarks';
+      log('Query ID discovered:', message.queryId, operation);
       try {
-        await chrome.storage.local.set({ bookmarksQueryId: message.queryId });
+        await chrome.storage.local.set({
+          bookmarksQueryId: message.queryId,
+          bookmarksOperation: operation,
+          bookmarksVariables: this.extractRequestVariables(message.url),
+          queryIdTimestamp: Date.now()
+        });
         log('Query ID saved');
       } catch (error) {
         if (error.message?.includes('Extension context invalidated')) {
@@ -236,29 +262,7 @@ class BookmarkResurfacerContent {
 
           const totalCount = response?.count || tweets.length;
           log(`Bookmarks stored successfully! Count: ${totalCount}`);
-
-          // On bookmarks page, show "scroll for more" toast (only once)
-          if (this.isBookmarksPage() && !this.hasShownScrollToast) {
-            this.hasShownScrollToast = true;
-            this.showScrollForMoreToast(totalCount);
-          }
-
-          // Notify other X tabs about the sync
-          try {
-            await chrome.runtime.sendMessage({
-              type: MESSAGE_TYPES.NOTIFY_SYNC
-            });
-          } catch {
-            // Non-critical, continue
-          }
-
-          try {
-            await chrome.runtime.sendMessage({
-              type: MESSAGE_TYPES.TRIGGER_RESURFACE
-            });
-          } catch {
-            // Will resurface on next alarm
-          }
+          await this.onBookmarksStored(totalCount);
         } catch (error) {
           if (error.message?.includes('Extension context invalidated')) {
             console.warn('[X Bookmark Resurfacer] Extension was reloaded. Please refresh this page.');
@@ -365,6 +369,13 @@ class BookmarkResurfacerContent {
           log('Navigated to home feed, checking for pending bookmark');
           setTimeout(() => this.checkAndInjectPendingBookmark(), 1500);
         }
+
+        // In-app navigation to bookmarks page (sidebar "History"): init-time sync doesn't
+        // run again, and the new client may serve the timeline from its cache, so sync here
+        if (this.isBookmarksPage()) {
+          log('Navigated to bookmarks page, syncing');
+          this.autoFetchBookmarks();
+        }
       }
     }, 1000);
 
@@ -430,10 +441,31 @@ class BookmarkResurfacerContent {
   }
 
   /**
+   * Pull the GraphQL `variables` object out of an intercepted X API URL,
+   * minus count/cursor (the fetcher sets those). Returns null if untrusted/invalid.
+   */
+  extractRequestVariables(url) {
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.hostname !== 'x.com' && parsed.hostname !== 'api.x.com') return null;
+      const variables = JSON.parse(parsed.searchParams.get('variables'));
+      if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return null;
+      delete variables.count;
+      delete variables.cursor;
+      return variables;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Check if current page is the bookmarks page
+   * (old: /i/bookmarks, new client: /i/history and /i/history/bookmarks/<folder>)
    */
   isBookmarksPage() {
-    return window.location.href.includes('/i/bookmarks');
+    const path = window.location.pathname;
+    return path.startsWith('/i/bookmarks') ||
+      (path.startsWith('/i/history') && !path.startsWith('/i/history/likes'));
   }
 
   /**
@@ -552,7 +584,8 @@ class BookmarkResurfacerContent {
     const selectors = [
       '[aria-label*="Timeline"]',
       '[data-testid="primaryColumn"]',
-      'section[role="region"]'
+      'section[role="region"]',
+      'main' // new X client (2026) has no testids/aria timeline labels
     ];
 
     for (const selector of selectors) {

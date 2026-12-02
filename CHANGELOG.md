@@ -2,6 +2,26 @@
 
 All notable changes to X Bookmark Resurfacer will be documented in this file.
 
+## [1.1.9] - 2026-12-02
+
+### Fixed
+- **Sync and resurfacing broken by X's new web client** - X moved Bookmarks under the History tab (`/i/history`) and rebuilt its web app (Relay). The extension now handles both old and new clients:
+  - Interceptor recognizes the renamed `BookmarkTimeline` query on `api.x.com/graphql/<id>/BookmarkTimeline` (old `x.com/i/api/graphql/<id>/Bookmarks` still matched).
+  - Response parser accepts the new shape (`entry_id`, `content.content.tweet_results`, `__typename`) alongside the old one (`entryId`, `content.itemContent`, `type`).
+  - Auto-fetch calls the new endpoint, replaying the variables captured from X's own request; new persisted query ID added to fallbacks.
+  - Resurfaced card is inserted above X's new virtualized feed list (`<ul>` of `<li data-index>` rows) when the old `cellInnerDiv` markup is absent.
+  - Bookmarks page detection, popup/welcome links and the service-worker tab filter use `/i/history`.
+  - The new client server-renders the bookmarks page (first page of results is streamed in the HTML, no browser request to intercept). Opening the bookmarks page now always runs a direct sync, and auto-fetch no longer requires a previously intercepted query ID. Default Relay provided variables are sent until real ones are captured.
+  - In-app navigation to the bookmarks page (sidebar "History") now triggers a sync too.
+  - Post text, date and counts read from the new tweet shape (`details.full_text`, `details.note_tweet`, `details.created_at_ms`, `counts.*`) — fixes "No text available" and "0s" on resurfaced cards.
+- **Discovered query ID now actually reused** - it was saved without `queryIdTimestamp`, so the fetcher ignored it.
+
+### Changed
+- **Welcome page redesign** - X-style white feed column with full-height hairlines instead of the gradient background and floating card. Content block vertically centered; blue chip, black primary button, very soft gradient only in the header (Welcome) or top of the column (Ready). Step 1 copy points to History → Bookmarks.
+
+### Removed
+- Unused `getTweetCells`, `getTweetCellsBroad`, `getResurfacedPositions` from `post-injector.js`.
+
 ## [1.1.8] - 2026-05-11
 
 ### Fixed

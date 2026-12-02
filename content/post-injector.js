@@ -342,6 +342,13 @@ class PostInjector {
   async findTimeline() {
     log('Finding timeline...');
 
+    // New X client (2026): no testids / aria timeline labels, use the feed list's parent
+    const feedList = this.findFeedList();
+    if (feedList) {
+      log('Found new-client feed list');
+      return feedList.parentElement;
+    }
+
     // First find the timeline section
     const timelineSection = document.querySelector('[aria-label*="Timeline"]');
     if (!timelineSection) {
@@ -394,6 +401,15 @@ class PostInjector {
     if (existingResurfaced.length >= 1) {
       log('Already have a resurfaced post visible, skipping');
       return false;
+    }
+
+    // New X client (2026): virtualized <ul> of absolutely positioned <li data-index> rows.
+    // Insert above the list, outside the virtualizer, so its translateY rows can't overlap us.
+    if (!document.querySelector('article[data-testid="tweet"]')) {
+      const feedList = this.findFeedList();
+      if (feedList) {
+        return this.insertAboveFeedList(feedList, bookmark);
+      }
     }
 
     // Find the first tweet to use as reference - wait if not found
@@ -545,94 +561,40 @@ class PostInjector {
   }
 
   /**
-   * Get tweet cells from timeline
+   * Find the new X client's virtualized feed list: a <ul> in <main> whose rows link to posts.
+   * ponytail: heuristic from the bundle, not the live DOM; "Show N posts" placement is skipped
+   * in the new client, add it once we inspect the real logged-in feed.
    */
-  getTweetCells(timeline) {
-    const tweetCells = [];
-
-    // Find all cellInnerDiv elements that contain tweets
-    const allCells = timeline.querySelectorAll('[data-testid="cellInnerDiv"]');
-
-    allCells.forEach((cell) => {
-      // Skip our resurfaced cells
-      const parent = cell.closest('[data-resurfaced-cell]');
-      if (parent) return;
-
-      // Check if this cell contains a tweet
-      const tweet = cell.querySelector('[data-testid="tweet"]');
-      if (tweet) {
-        // Get the outermost container for this cell
-        let container = cell;
-        while (container.parentElement && container.parentElement !== timeline) {
-          container = container.parentElement;
-        }
-        // Avoid duplicates
-        if (!tweetCells.includes(container)) {
-          tweetCells.push(container);
-        }
-      }
-    });
-
-    log(`Found ${tweetCells.length} tweet cells`);
-    return tweetCells;
+  findFeedList() {
+    for (const list of document.querySelectorAll('main ul')) {
+      if (list.querySelector(':scope > li[data-index] a[href*="/status/"]')) return list;
+    }
+    return null;
   }
 
   /**
-   * Broader search for tweet cells across entire document
-   * Returns cellInnerDiv elements directly for accurate counting
+   * Insert a resurfaced card directly above the new client's feed list
    */
-  getTweetCellsBroad() {
-    const tweetCells = [];
+  insertAboveFeedList(feedList, bookmark) {
+    const bookmarkCell = this.createBookmarkCell(bookmark);
+    if (!bookmarkCell) {
+      logError('Failed to create bookmark cell');
+      return false;
+    }
 
-    // Find ALL tweets on the page
-    const allTweets = document.querySelectorAll('[data-testid="tweet"]');
-    log(`Broad search: found ${allTweets.length} tweet elements`);
+    bookmarkCell.setAttribute('data-resurfaced-cell', 'true');
+    bookmarkCell.setAttribute('data-bookmark-id', bookmark.id);
+    bookmarkCell.style.cssText += `
+      position: relative !important;
+      display: block !important;
+      width: 100% !important;
+      margin: 0 !important;
+      font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+    `;
 
-    allTweets.forEach((tweet) => {
-      // Skip if inside our resurfaced cell
-      if (tweet.closest('[data-resurfaced-cell]')) return;
-
-      // Find the cellInnerDiv parent - this is the insertable unit
-      const cellInner = tweet.closest('[data-testid="cellInnerDiv"]');
-      if (!cellInner || tweetCells.includes(cellInner)) return;
-
-      // Filter out spacer elements - real tweets have significant height
-      const rect = cellInner.getBoundingClientRect();
-      if (rect.height < 50) {
-        log(`Skipping spacer element: height=${rect.height}`);
-        return;
-      }
-
-      tweetCells.push(cellInner);
-    });
-
-    // Sort by vertical position to ensure correct order
-    tweetCells.sort((a, b) => {
-      return a.getBoundingClientRect().top - b.getBoundingClientRect().top;
-    });
-
-    log(`Broad search returning ${tweetCells.length} real tweet cells`);
-    return tweetCells;
-  }
-
-  /**
-   * Get positions of existing resurfaced posts
-   */
-  getResurfacedPositions(timeline, tweetCells) {
-    const positions = [];
-    const resurfacedCells = timeline.querySelectorAll('[data-resurfaced-cell="true"]');
-
-    resurfacedCells.forEach(resurfaced => {
-      for (let i = 0; i < tweetCells.length; i++) {
-        const comparison = tweetCells[i].compareDocumentPosition(resurfaced);
-        if (comparison & Node.DOCUMENT_POSITION_FOLLOWING) {
-          positions.push(i);
-          break;
-        }
-      }
-    });
-
-    return positions.sort((a, b) => a - b);
+    feedList.insertAdjacentElement('beforebegin', bookmarkCell);
+    log('Inserted above new-client feed list');
+    return true;
   }
 
   /**

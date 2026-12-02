@@ -632,7 +632,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const targetTabs = xTabs.filter(tab => {
             if (tab.id === sender.tab?.id) return false; // Skip sender
             if (!tab.id || tab.discarded || tab.status !== 'complete') return false;
-            if (tab.url?.includes('/i/bookmarks')) return false; // Skip bookmarks page
+            if (tab.url?.includes('/i/bookmarks') || tab.url?.includes('/i/history')) return false; // Skip bookmarks page (new client: /i/history)
             return true;
           });
 
