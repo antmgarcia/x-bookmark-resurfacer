@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Current State (v1.1.9)
 
 - **Version**: 1.1.9 (on `main` branch)
-- **Chrome Web Store**: v1.1.9 zip built 2026-12-02 (`1. releases/XBookmarkResurfacer-v1.1.9.zip`), not yet submitted
+- **Chrome Web Store**: v1.1.9 submitted for review 2026-12-02 (`1. releases/XBookmarkResurfacer-v1.1.9.zip`)
 - **GitHub**: https://github.com/antmgarcia/x-bookmark-resurfacer
 
 ### Recent Session Work
