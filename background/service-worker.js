@@ -675,6 +675,27 @@ globalThis.manualResurface = async function() {
 };
 
 /**
+ * Resurface a random synced bookmark that has media (for testing the media grid).
+ * Uses the automatic (mid-feed) placement on the first X home tab.
+ */
+globalThis.resurfaceMedia = async function() {
+  const withMedia = (await storageManager.getAllBookmarks()).filter(b => b.media?.length);
+  if (withMedia.length === 0) {
+    log('No synced bookmarks with media - open x.com/i/history to re-sync');
+    return;
+  }
+  const bookmark = withMedia[Math.floor(Math.random() * withMedia.length)];
+  const [tab] = (await chrome.tabs.query({ url: ['*://x.com/*', '*://twitter.com/*'] }))
+    .filter(t => /^https:\/\/(x|twitter)\.com\/(home)?(\?.*)?$/.test(t.url || ''));
+  if (!tab) {
+    log('Open x.com/home first');
+    return;
+  }
+  log(`Resurfacing ${bookmark.id} with ${bookmark.media.length} media item(s)`);
+  return chrome.tabs.sendMessage(tab.id, { type: MESSAGE_TYPES.INJECT_BOOKMARKS, bookmarks: [bookmark], forceReplace: false });
+};
+
+/**
  * Show bookmark stats (for debugging)
  */
 globalThis.showStats = async function() {

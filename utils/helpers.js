@@ -118,6 +118,28 @@ function extractTweetsFromBookmarksResponse(data) {
         const details = tweet.details || {};
         const counts = tweet.counts || {};
         const noteText = (details.note_tweet || tweet.note_tweet)?.note_tweet_results?.result?.text;
+        // Media: new client tweet.media_entities2, old client legacy.extended_entities/entities
+        const mediaSource = tweet.media_entities2 || legacy.extended_entities?.media || legacy.entities?.media || [];
+        const media = mediaSource
+          .filter(m => m?.media_url_https)
+          .map(m => ({
+            type: m.type || 'photo', // photo | video | animated_gif
+            url: m.media_url_https,
+            width: m.original_info?.width || null,
+            height: m.original_info?.height || null,
+            alt: m.ext_alt_text || ''
+          }));
+
+        // Display text: drop the trailing t.co link X appends for attached media
+        // (display_text_range, code points); long posts (note_tweet) don't carry it
+        let text = noteText || details.full_text || legacy.full_text || '';
+        const range = details.display_text_range || legacy.display_text_range;
+        if (!noteText && Array.isArray(range) && range.length === 2) {
+          text = Array.from(text).slice(range[0], range[1]).join('');
+        } else if (media.length > 0) {
+          text = text.replace(/\s*https:\/\/t\.co\/\w+\s*$/, '');
+        }
+
         const createdAt = legacy.created_at ||
           (details.created_at_ms ? new Date(Number(details.created_at_ms)).toISOString() : null);
         const userResult = tweet.core?.user_results?.result;
@@ -136,7 +158,7 @@ function extractTweetsFromBookmarksResponse(data) {
 
         tweets.push({
           id: tweet.rest_id,
-          text: noteText || details.full_text || legacy.full_text,
+          text: text.trimEnd(),
           created_at: createdAt,
           author: {
             id: authorId,
@@ -144,7 +166,7 @@ function extractTweetsFromBookmarksResponse(data) {
             screen_name: authorScreenName,
             profile_image_url: authorAvatar
           },
-          media: legacy.entities?.media || [],
+          media,
           metrics: {
             reply_count: counts.reply_count ?? legacy.reply_count ?? 0,
             retweet_count: counts.retweet_count ?? legacy.retweet_count ?? 0,

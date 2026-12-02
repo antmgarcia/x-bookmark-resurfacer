@@ -637,14 +637,20 @@ class PostInjector {
   }
 
   /**
-   * First regular post row whose top is below the viewport (rows sorted by position)
+   * First regular post row whose top is below the viewport (rows sorted by position);
+   * if none and the user is scrolled deep, the lowest loaded post row
    */
   findMidFeedAnchor(feedList) {
     const viewportBottom = window.innerHeight;
-    const rows = [...feedList.querySelectorAll(':scope > li[data-index]')]
-      .map(row => ({ row, top: row.getBoundingClientRect().top }))
-      .filter(r => r.top >= viewportBottom)
-      .sort((a, b) => a.top - b.top);
+    const allRows = [...feedList.querySelectorAll(':scope > li[data-index]')]
+      .map(row => ({ row, top: row.getBoundingClientRect().top }));
+    let rows = allRows.filter(r => r.top >= viewportBottom).sort((a, b) => a.top - b.top);
+
+    // Deep in the feed with nothing loaded below the viewport (X still loading):
+    // use the lowest loaded post so the card stays near the user, not at the far-away top
+    if (rows.length === 0 && window.scrollY > viewportBottom) {
+      rows = allRows.sort((a, b) => b.top - a.top);
+    }
 
     for (const { row } of rows) {
       if (row.querySelector('[data-resurfaced-cell]')) continue;
@@ -778,7 +784,15 @@ class PostInjector {
     // Validate and provide fallbacks
     const authorName = bookmark.author?.name || bookmark.authorName || 'Unknown';
     const authorHandle = bookmark.author?.screen_name || bookmark.authorHandle || 'unknown';
-    const bookmarkText = bookmark.text || bookmark.full_text || 'No text available';
+    // Normalized media ({type,url,...}); bookmarks synced before v1.1.9 stored X's raw
+    // entities (media_url_https) - accept both until they're re-synced
+    const media = (Array.isArray(bookmark.media) ? bookmark.media : [])
+      .map(m => (m && !m.url && m.media_url_https
+        ? { type: m.type, url: m.media_url_https, width: m.original_info?.width, height: m.original_info?.height, alt: m.ext_alt_text || '' }
+        : m))
+      .filter(m => m?.url);
+    // Media-only posts have no text; don't show a placeholder for them
+    const bookmarkText = bookmark.text || bookmark.full_text || (media.length ? '' : 'No text available');
 
     log(`Resolved - Name: ${authorName}, Handle: ${authorHandle}, Text length: ${bookmarkText.length}`);
 
@@ -904,7 +918,6 @@ class PostInjector {
 
     // Tweet text
     const textDiv = document.createElement('div');
-    textDiv.textContent = bookmarkText;
     textDiv.style.cssText = `
       margin-top: 4px;
       font-size: 15px;
@@ -913,6 +926,36 @@ class PostInjector {
       white-space: pre-wrap;
       word-wrap: break-word;
     `;
+    const textBody = document.createElement('span');
+    const preview = this.truncatePostText(bookmarkText);
+    textBody.textContent = preview ?? bookmarkText;
+    textDiv.appendChild(textBody);
+
+    // Long posts: show X's short version with "Show more", expand in place on click
+    if (preview) {
+      const showMore = document.createElement('button');
+      showMore.type = 'button';
+      showMore.textContent = 'Show more';
+      showMore.style.cssText = `
+        display: block;
+        margin-top: 2px;
+        padding: 0;
+        border: 0;
+        background: none;
+        font: inherit;
+        color: rgb(29, 155, 240);
+        cursor: pointer;
+      `;
+      showMore.addEventListener('mouseenter', () => { showMore.style.textDecoration = 'underline'; });
+      showMore.addEventListener('mouseleave', () => { showMore.style.textDecoration = 'none'; });
+      showMore.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        textBody.textContent = bookmarkText;
+        showMore.remove();
+      });
+      textDiv.appendChild(showMore);
+    }
 
     // Action bar with fallback metrics
     const metrics = bookmark.metrics || { reply_count: 0, retweet_count: 0, favorite_count: 0, view_count: 0 };
@@ -920,7 +963,8 @@ class PostInjector {
 
     // Assemble
     contentColumn.appendChild(headerDiv);
-    contentColumn.appendChild(textDiv);
+    if (bookmarkText) contentColumn.appendChild(textDiv);
+    if (media.length) contentColumn.appendChild(this.createMediaGrid(media, tweetUrl, isDark));
     contentColumn.appendChild(actionBar);
 
     mainContainer.appendChild(avatarColumn);
@@ -1028,140 +1072,171 @@ class PostInjector {
   }
 
   /**
-   * Create action bar with engagement buttons
-   * Layout: [Reply, Repost, Like, Views] ... [Bookmark, Share]
+   * Media like X's feed: 1 item keeps its aspect ratio (capped), 2 side by side,
+   * 3 = one tall + two stacked, 4 = 2x2. Videos/GIFs show their poster with a play badge.
+   * Clicking opens the post (photos open X's photo viewer).
+   */
+  createMediaGrid(media, tweetUrl, isDark) {
+    const items = media.slice(0, 4);
+    const outline = isDark ? '#2f3336' : '#cfd9de';
+    const grid = document.createElement('div');
+    grid.style.cssText = `
+      margin-top: 12px;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: inset 0 0 0 1px ${outline};
+      display: grid;
+      gap: 2px;
+      position: relative;
+    `;
+
+    if (items.length === 1) {
+      const { width, height } = items[0];
+      const ratio = width && height ? width / height : 16 / 9;
+      // X caps very tall media; keep it between 5:4-ish portrait and wide
+      grid.style.aspectRatio = String(Math.max(ratio, 0.75));
+      grid.style.maxHeight = '510px';
+    } else {
+      grid.style.aspectRatio = '16 / 9';
+      grid.style.gridTemplateColumns = '1fr 1fr';
+      grid.style.gridTemplateRows = items.length === 2 ? '1fr' : '1fr 1fr';
+    }
+
+    items.forEach((item, i) => {
+      const tile = document.createElement('a');
+      const isVideo = item.type === 'video' || item.type === 'animated_gif';
+      tile.href = isVideo ? tweetUrl : `${tweetUrl}/photo/${i + 1}`;
+      tile.setAttribute('aria-label', item.alt || (isVideo ? 'Video' : 'Image'));
+      tile.style.cssText = `
+        position: relative;
+        display: block;
+        min-height: 0;
+        background: ${isDark ? '#16181c' : '#f7f9f9'};
+      `;
+      if (items.length === 3 && i === 0) tile.style.gridRow = '1 / span 2';
+
+      const img = document.createElement('img');
+      img.src = `${item.url}?format=jpg&name=${items.length === 1 ? 'medium' : 'small'}`;
+      img.alt = item.alt || '';
+      img.loading = 'lazy';
+      img.draggable = false;
+      img.style.cssText = 'width: 100%; height: 100%; object-fit: cover; display: block;';
+      tile.appendChild(img);
+
+      if (isVideo) {
+        const badge = document.createElement('div');
+        badge.setAttribute('aria-hidden', 'true');
+        badge.innerHTML = item.type === 'animated_gif'
+          ? '<span style="font: 700 13px/1 sans-serif; color: #fff;">GIF</span>'
+          : '<svg viewBox="0 0 24 24" style="width: 28px; height: 28px; fill: #fff; margin-left: 3px;"><path d="M21 12L4 2v20l17-10z"/></svg>';
+        badge.style.cssText = `
+          position: absolute;
+          ${item.type === 'animated_gif' ? 'left: 12px; bottom: 12px; padding: 4px 6px; border-radius: 4px;' : 'left: 50%; top: 50%; width: 60px; height: 60px; transform: translate(-50%, -50%); border-radius: 50%; border: 4px solid #fff;'}
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: rgba(29, 155, 240, 0.95);
+        `;
+        if (item.type === 'animated_gif') badge.style.background = 'rgba(0, 0, 0, 0.75)';
+        tile.appendChild(badge);
+      }
+
+      tile.addEventListener('click', (e) => e.stopPropagation());
+      grid.appendChild(tile);
+    });
+
+    return grid;
+  }
+
+  /**
+   * X's feed preview for long posts: first 280 characters, cut back to a word boundary,
+   * then "…". Returns null when the text already fits (no "Show more" needed).
+   * Counts code points so emoji aren't split.
+   */
+  truncatePostText(text, limit = 280) {
+    const chars = Array.from(text);
+    if (chars.length <= limit) return null;
+
+    let cut = chars.slice(0, limit).join('');
+    const lastSpace = cut.search(/\s\S*$/);
+    if (lastSpace > limit - 40) cut = cut.slice(0, lastSpace); // don't split a word
+    return cut.trimEnd() + '…';
+  }
+
+  /**
+   * Create action bar with engagement buttons, matching X's 2026 client:
+   * [Reply][Repost][Like][Views] in equal flex cells, then [Bookmark][Share] flush right.
+   * The bar is pulled out by the pill padding (10px) so icons align with the text above.
    */
   createActionBar(metrics, tweetUrl, secondaryColor) {
     const bar = document.createElement('div');
     bar.setAttribute('role', 'group');
-    bar.style.cssText = 'display: flex; align-items: center; justify-content: space-between; margin-top: 16px; overflow: visible;';
+    bar.style.cssText = 'display: flex; align-items: center; margin: 4px -10px 0; overflow: visible;';
 
-    // Left group: Reply, Repost, Like, Views (spread out)
-    const leftGroup = document.createElement('div');
-    leftGroup.style.cssText = 'display: flex; align-items: center; justify-content: space-between; flex: 1; max-width: 400px; overflow: visible;';
+    const cell = (button) => {
+      const wrapper = document.createElement('div');
+      wrapper.style.cssText = 'flex: 1 1 0; min-width: 0; display: flex;';
+      wrapper.appendChild(button);
+      return wrapper;
+    };
 
-    // Reply
-    leftGroup.appendChild(this.createActionButton({
-      label: 'Reply',
-      count: metrics.reply_count,
-      icon: 'M1.751 10c0-4.42 3.584-8 8.005-8h4.366c4.49 0 8.129 3.64 8.129 8.13 0 2.96-1.607 5.68-4.196 7.11l-8.054 4.46v-3.69h-.067c-4.49.1-8.183-3.51-8.183-8.01zm8.005-6c-3.317 0-6.005 2.69-6.005 6 0 3.37 2.77 6.08 6.138 6.01l.351-.01h1.761v2.3l5.087-2.81c1.951-1.08 3.163-3.13 3.163-5.36 0-3.39-2.744-6.13-6.129-6.13H9.756z',
-      hoverColor: 'rgb(29, 155, 240)',
-      hoverBg: 'rgba(29, 155, 240, 0.1)',
-      url: tweetUrl,
-      baseColor: secondaryColor
-    }));
+    const blue = { hoverColor: 'rgb(29, 155, 240)', hoverBg: 'rgba(29, 155, 240, 0.1)' };
+    const common = { url: tweetUrl, baseColor: secondaryColor };
 
-    // Repost
-    leftGroup.appendChild(this.createActionButton({
-      label: 'Repost',
-      count: metrics.retweet_count,
-      icon: 'M4.75 3.79l4.603 4.3-1.706 1.82L6 8.38v7.37c0 .97.784 1.75 1.75 1.75H13V20H7.75c-2.347 0-4.25-1.9-4.25-4.25V8.38L1.853 9.91.147 8.09l4.603-4.3zm11.5 2.71H11V4h5.25c2.347 0 4.25 1.9 4.25 4.25v7.37l1.647-1.53 1.706 1.82-4.603 4.3-4.603-4.3 1.706-1.82L18 15.62V8.25c0-.97-.784-1.75-1.75-1.75z',
-      hoverColor: 'rgb(0, 186, 124)',
-      hoverBg: 'rgba(0, 186, 124, 0.1)',
-      url: tweetUrl,
-      baseColor: secondaryColor
-    }));
+    bar.appendChild(cell(this.createActionButton({ label: 'Reply', count: metrics.reply_count, icon: X_ICONS.reply, ...blue, ...common })));
+    bar.appendChild(cell(this.createActionButton({
+      label: 'Repost', count: metrics.retweet_count, icon: X_ICONS.repost,
+      hoverColor: 'rgb(0, 186, 124)', hoverBg: 'rgba(0, 186, 124, 0.1)', ...common
+    })));
+    bar.appendChild(cell(this.createActionButton({
+      label: 'Like', count: metrics.favorite_count, icon: X_ICONS.heart,
+      hoverColor: 'rgb(249, 24, 128)', hoverBg: 'rgba(249, 24, 128, 0.1)', ...common
+    })));
+    bar.appendChild(cell(this.createActionButton({ label: 'Views', count: metrics.view_count, icon: X_ICONS.views, ...blue, ...common })));
 
-    // Like
-    leftGroup.appendChild(this.createActionButton({
-      label: 'Like',
-      count: metrics.favorite_count,
-      icon: 'M16.697 5.5c-1.222-.06-2.679.51-3.89 2.16l-.805 1.09-.806-1.09C9.984 6.01 8.526 5.44 7.304 5.5c-1.243.07-2.349.78-2.91 1.91-.552 1.12-.633 2.78.479 4.82 1.074 1.97 3.257 4.27 7.129 6.61 3.87-2.34 6.052-4.64 7.126-6.61 1.111-2.04 1.03-3.7.477-4.82-.561-1.13-1.666-1.84-2.908-1.91zm4.187 7.69c-1.351 2.48-4.001 5.12-8.379 7.67l-.503.3-.504-.3c-4.379-2.55-7.029-5.19-8.382-7.67-1.36-2.5-1.41-4.86-.514-6.67.887-1.79 2.647-2.91 4.601-3.01 1.651-.09 3.368.56 4.798 2.01 1.429-1.45 3.146-2.1 4.796-2.01 1.954.1 3.714 1.22 4.601 3.01.896 1.81.846 4.17-.514 6.67z',
-      hoverColor: 'rgb(249, 24, 128)',
-      hoverBg: 'rgba(249, 24, 128, 0.1)',
-      url: tweetUrl,
-      baseColor: secondaryColor
-    }));
-
-    // Views
-    leftGroup.appendChild(this.createActionButton({
-      label: 'Views',
-      count: metrics.view_count,
-      icon: 'M8.75 21V3h2v18h-2zM18 21V8.5h2V21h-2zM4 21l.004-10h2L6 21H4zm9.248 0v-7h2v7h-2z',
-      hoverColor: 'rgb(29, 155, 240)',
-      hoverBg: 'rgba(29, 155, 240, 0.1)',
-      url: tweetUrl,
-      baseColor: secondaryColor
-    }));
-
-    // Right group: Bookmark, Share
-    const rightGroup = document.createElement('div');
-    rightGroup.style.cssText = 'display: flex; align-items: center; gap: 12px; overflow: visible;';
-
-    // Bookmark (filled)
-    rightGroup.appendChild(this.createActionButton({
-      label: 'Bookmark',
-      icon: 'M4 4.5C4 3.12 5.119 2 6.5 2h11C18.881 2 20 3.12 20 4.5v18.44l-8-5.71-8 5.71V4.5z',
-      hoverColor: 'rgb(29, 155, 240)',
-      hoverBg: 'rgba(29, 155, 240, 0.1)',
-      url: tweetUrl,
-      filled: true,
-      baseColor: secondaryColor
-    }));
-
-    // Share
-    rightGroup.appendChild(this.createActionButton({
-      label: 'Share',
-      icon: 'M12 2.59l5.7 5.7-1.41 1.42L13 6.41V16h-2V6.41l-3.3 3.3-1.41-1.42L12 2.59zM21 15l-.02 3.51c0 1.38-1.12 2.49-2.5 2.49H5.5C4.11 21 3 19.88 3 18.5V15h2v3.5c0 .28.22.5.5.5h12.98c.28 0 .5-.22.5-.5L19 15h2z',
-      hoverColor: 'rgb(29, 155, 240)',
-      hoverBg: 'rgba(29, 155, 240, 0.1)',
-      url: tweetUrl,
-      baseColor: secondaryColor
-    }));
-
-    bar.appendChild(leftGroup);
-    bar.appendChild(rightGroup);
+    // Bookmark (active: filled, brand blue) + Share, adjacent pills like X
+    bar.appendChild(this.createActionButton({ label: 'Bookmark', icon: X_ICONS.bookmarkFill, filled: true, ...blue, ...common }));
+    bar.appendChild(this.createActionButton({ label: 'Share', icon: X_ICONS.share, ...blue, ...common }));
 
     return bar;
   }
 
   /**
-   * Create action button
+   * Create an engagement pill (X's md size: 36px tall, 10px side padding, 18.75px icon,
+   * count 4px after the icon). Hover tints text + whole pill; press scales in slightly.
    */
   createActionButton({ label, count, icon, hoverColor, hoverBg, url, filled = false, baseColor }) {
-    const wrapper = document.createElement('div');
-    wrapper.style.cssText = 'display: flex; align-items: center; overflow: visible;';
-
+    const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
     const button = document.createElement('div');
     button.setAttribute('role', 'button');
     button.setAttribute('aria-label', count ? `${count} ${label}` : label);
     button.setAttribute('tabindex', '0');
     button.style.cssText = `
-      display: flex;
+      display: inline-flex;
       align-items: center;
+      height: 36px;
+      padding: 0 10px;
+      border-radius: 9999px;
       cursor: pointer;
-      transition: color 0.2s;
-      color: ${baseColor};
-    `;
-
-    // Icon container with hover background - sized for circular hover effect
-    const iconContainer = document.createElement('div');
-    iconContainer.style.cssText = `
-      width: 34px;
-      height: 34px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 50%;
-      transition: background-color 0.2s;
-      margin: -8px;
+      color: ${filled ? hoverColor : baseColor};
+      transition: color 150ms ${ease}, background-color 150ms ${ease}, transform 120ms ${ease};
     `;
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
-    svg.style.cssText = `width: 18px; height: 18px; fill: ${filled ? hoverColor : 'currentColor'};`;
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', icon);
-    svg.appendChild(path);
-    iconContainer.appendChild(svg);
-    button.appendChild(iconContainer);
+    svg.style.cssText = 'width: 18.75px; height: 18.75px; flex-shrink: 0; fill: currentColor;';
+    for (const d of icon) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    }
+    button.appendChild(svg);
 
     if (count && count > 0) {
       const countSpan = document.createElement('span');
       countSpan.textContent = formatCount(count);
-      countSpan.style.cssText = 'font-size: 13px; line-height: 16px; margin-left: 2px; padding-right: 8px;';
+      countSpan.style.cssText = 'font-size: 13px; line-height: 16px; padding-left: 4px; font-variant-numeric: tabular-nums;';
       button.appendChild(countSpan);
     }
 
@@ -1173,17 +1248,32 @@ class PostInjector {
 
     button.addEventListener('mouseenter', () => {
       button.style.color = hoverColor;
-      iconContainer.style.backgroundColor = hoverBg;
-      if (!filled) svg.style.fill = hoverColor;
+      button.style.backgroundColor = hoverBg;
     });
 
     button.addEventListener('mouseleave', () => {
-      button.style.color = baseColor;
-      iconContainer.style.backgroundColor = 'transparent';
-      if (!filled) svg.style.fill = 'currentColor';
+      button.style.color = filled ? hoverColor : baseColor;
+      button.style.backgroundColor = 'transparent';
+      button.style.transform = '';
     });
 
-    wrapper.appendChild(button);
-    return wrapper;
+    button.addEventListener('pointerdown', () => { button.style.transform = 'scale(0.98)'; });
+    button.addEventListener('pointerup', () => { button.style.transform = ''; });
+
+    return button;
   }
 }
+
+// X's 2026 web client icon set (SVG sprite symbols from the x-web bundle, 24x24)
+const X_ICONS = {
+  reply: ['M1.75 10a8 8 0 0 1 8-8h4.37a8.13 8.13 0 0 1 3.93 15.24L10 21.7V18h-.07a8 8 0 0 1-8.18-8m2 0a6 6 0 0 0 6.14 6H12v2.3l5.09-2.8A6.13 6.13 0 0 0 14.12 4H9.75a6 6 0 0 0-6 6'],
+  repost: ['M13.1 4q1.65-.01 2.71.06c.73.06 1.37.18 1.96.48a5 5 0 0 1 2.19 2.19 5 5 0 0 1 .48 1.96q.08 1.06.06 2.71v5.05l2.07-1.93 1.36 1.46-4.43 4.14-4.43-4.14 1.36-1.46 2.07 1.93V11.4c0-1.14 0-1.93-.05-2.55a3 3 0 0 0-.27-1.21 3 3 0 0 0-1.32-1.31 3 3 0 0 0-1.21-.28C15.03 6 14.24 6 13.1 6H11V4zM8.93 8.02 7.57 9.48 5.5 7.55v5.05c0 1.14 0 1.93.05 2.55.05.6.15.95.28 1.21a3 3 0 0 0 1.31 1.31c.26.14.61.23 1.22.28s1.4.05 2.54.05H13v2h-2.1q-1.64.02-2.7-.06a5 5 0 0 1-1.97-.48 5 5 0 0 1-2.18-2.19 5 5 0 0 1-.49-1.96q-.08-1.06-.06-2.7V7.54L1.43 9.48.07 8.02 4.5 3.88z'],
+  heart: ['M17.06 3a5.7 5.7 0 0 1 4.81 3.16c.94 1.9.89 4.36-.54 6.98-1.42 2.61-4.2 5.4-8.83 8.09l-.5.29-.5-.3c-4.62-2.68-7.4-5.47-8.83-8.08S1.2 8.05 2.13 6.16a5.7 5.7 0 0 1 4.8-3.15c1.75-.09 3.56.6 5.07 2.15a6.6 6.6 0 0 1 5.06-2.15m-.1 2c-1.3-.06-2.86.55-4.15 2.3L12 8.4l-.81-1.1C9.9 5.55 8.35 4.94 7.04 5a3.7 3.7 0 0 0-3.12 2.05c-.6 1.2-.67 2.97.5 5.14 1.15 2.1 3.47 4.53 7.58 7 4.1-2.47 6.43-4.9 7.57-7 1.18-2.17 1.1-3.94.5-5.14A3.7 3.7 0 0 0 16.98 5'],
+  views: ['M6 21H4V11h2zm4.66 0h-2V3h2zm4.67 0h-2v-7h2zM20 21h-2V8h2z'],
+  bookmarkFill: ['M15.5 2q1.02-.01 1.72.04c.48.04.94.12 1.37.34.66.34 1.2.87 1.53 1.53.22.43.3.89.34 1.37q.05.7.04 1.72v14.67L12 17.13l-8.5 4.54V7q-.01-1.03.04-1.72c.04-.48.12-.94.34-1.37a3.5 3.5 0 0 1 1.53-1.53c.43-.22.89-.3 1.37-.34q.7-.05 1.72-.04z'],
+  share: [
+    'M5 16c0 .72 0 1.2.03 1.56s.08.52.13.62q.23.43.66.66c.1.05.26.1.62.13.37.03.84.03 1.56.03h8c.72 0 1.2 0 1.56-.03s.52-.08.62-.13q.43-.23.66-.66c.05-.1.1-.26.13-.62.03-.37.03-.84.03-1.56v-2h2v2q.01 1.02-.04 1.72a4 4 0 0 1-.34 1.37 3.5 3.5 0 0 1-1.53 1.53c-.43.22-.89.3-1.37.34q-.7.05-1.72.04H8q-1.03.01-1.72-.04a4 4 0 0 1-1.37-.34 3.5 3.5 0 0 1-1.53-1.53 4 4 0 0 1-.34-1.37Q2.99 17.02 3 16v-2h2z',
+    'm17.7 8.04-1.4 1.42-3.3-3.3V16h-2V6.16l-3.3 3.3-1.4-1.42 5.7-5.7z'
+  ]
+};
+

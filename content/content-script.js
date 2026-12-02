@@ -23,6 +23,7 @@ class BookmarkResurfacerContent {
     this.hasShownScrollToast = false; // Flag to show "scroll for more" toast only once per page
     this.acknowledgedSyncTimestamp = 0; // Track which sync we've shown toast for (per-tab)
     this.scriptInitTime = Date.now(); // Track when this content script started
+    this.unseenAuto = null; // { bookmark, observer } auto-resurfaced card not yet seen by the user
     this.init();
   }
 
@@ -166,6 +167,70 @@ class BookmarkResurfacerContent {
     } finally {
       this.isFetching = false;
     }
+  }
+
+  /**
+   * Count a resurface: stats (cooldown/retirement) and first-ever celebration toast
+   */
+  async recordResurfaceSeen(bookmarkId) {
+    chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.UPDATE_RESURFACE_STATS,
+      bookmarkId
+    }).catch(err => logError('Failed to update resurface stats:', err));
+
+    const { totalResurfaced = 0 } = await chrome.storage.local.get(['totalResurfaced']);
+
+    // First-ever resurface: show celebration toast
+    if (totalResurfaced === 0) {
+      this.injector.showInfoToast('Resurfacing active — more will appear as you browse');
+    }
+
+    await chrome.storage.local.set({ totalResurfaced: totalResurfaced + 1 });
+  }
+
+  /**
+   * Wait until at least half of an auto-resurfaced card is on screen, then count it.
+   * IntersectionObserver keeps observing the element if the injector moves it to a
+   * remounted row, and doesn't fire while the tab is hidden.
+   */
+  trackSeen(bookmark) {
+    this.stopSeenTracking();
+    const cell = document.querySelector(`[data-resurfaced-cell][data-bookmark-id="${bookmark.id}"]`);
+    if (!cell) {
+      this.recordResurfaceSeen(bookmark.id);
+      return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) {
+        log('Resurfaced post seen:', bookmark.id);
+        this.stopSeenTracking();
+        this.recordResurfaceSeen(bookmark.id).catch(() => {});
+      }
+    }, { threshold: 0.5 });
+    observer.observe(cell);
+    this.unseenAuto = { bookmark, observer };
+  }
+
+  stopSeenTracking() {
+    this.unseenAuto?.observer.disconnect();
+    this.unseenAuto = null;
+  }
+
+  /**
+   * "Show N posts" cleared an auto card before the user saw it: place the same
+   * bookmark again below the refreshed view, so the interval isn't lost.
+   * Delay lets X render the new posts (and clears the injector's 2s throttle).
+   */
+  reinjectUnseen(bookmark) {
+    setTimeout(async () => {
+      if (!this.isHomeFeed() || document.querySelector('[data-resurfaced-cell]')) return;
+      const success = await this.injector?.injectBookmark(bookmark, 'mid');
+      if (success) {
+        log('Re-placed unseen resurfaced post:', bookmark.id);
+        this.trackSeen(bookmark);
+      }
+    }, 2500);
   }
 
   /**
@@ -381,21 +446,24 @@ class BookmarkResurfacerContent {
 
     // Listen for clicks on "Show XX posts" button
     document.addEventListener('click', (e) => {
-      const target = e.target.closest('[data-testid="cellInnerDiv"]');
-      if (!target) return;
+      // Old client: cellInnerDiv wrapper. New client (2026): a button or a feed row.
+      const target = e.target.closest('[data-testid="cellInnerDiv"], button, [role="button"], li[data-index]');
+      if (!target || !target.closest('main')) return;
 
-      // Must NOT contain a tweet (the Show posts button is not a tweet)
-      if (target.querySelector('article[data-testid="tweet"]')) return;
+      // Must NOT be a post (the Show posts button is not a tweet)
+      if (target.querySelector('article[data-testid="tweet"], a[href*="/status/"] time')) return;
 
       // Must be a small element (Show posts is typically short text)
       const text = (target.textContent || '').trim();
       if (text.length > 100) return; // Skip large elements
 
       // Match specific patterns: "Show 33 posts", "Mostrar 33 publicaciones", etc.
-      if (text.match(/^(show|mostrar|ver)\s+\d+/i) || text.match(/^\d+\s+(new\s+)?(posts?|publicaciones?)/i)) {
+      if (text.match(/^(show|mostrar|ver)\s+\d+/i) || text.match(/^\d+\s+(new\s+)?(posts?|publicaciones?|publicações)/i)) {
         log('"Show posts" clicked, removing resurfaced posts');
+        const unseen = this.unseenAuto?.bookmark;
         setTimeout(() => {
           this.removeResurfacedPosts();
+          if (unseen) this.reinjectUnseen(unseen);
         }, 100);
       }
     }, true);
@@ -407,6 +475,10 @@ class BookmarkResurfacerContent {
    * Remove all resurfaced posts from the DOM
    */
   removeResurfacedPosts() {
+    // Also stop re-attaching a mid-feed card whose row is currently unmounted,
+    // and stop waiting for an unseen card to be seen
+    this.injector?.stopAnchorWatch();
+    this.stopSeenTracking();
     const resurfaced = document.querySelectorAll('[data-resurfaced-cell]');
     resurfaced.forEach(el => el.remove());
     log(`Removed ${resurfaced.length} resurfaced post(s)`);
@@ -616,7 +688,7 @@ class BookmarkResurfacerContent {
       if (forceReplace) {
         // Remove existing resurfaced posts when force replacing
         log('Force replacing existing resurfaced post(s)');
-        existingResurfaced.forEach(el => el.remove());
+        this.removeResurfacedPosts();
       } else {
         log('Resurfaced post already visible, skipping');
         return { injected: false, reason: 'already_visible' };
@@ -688,19 +760,13 @@ class BookmarkResurfacerContent {
             }
           }
 
-          chrome.runtime.sendMessage({
-            type: MESSAGE_TYPES.UPDATE_RESURFACE_STATS,
-            bookmarkId: bookmark.id
-          }).catch(err => logError('Failed to update resurface stats:', err));
-
-          const { totalResurfaced = 0 } = await chrome.storage.local.get(['totalResurfaced']);
-
-          // First-ever resurface: show celebration toast
-          if (totalResurfaced === 0) {
-            this.injector.showInfoToast('Resurfacing active — more will appear as you browse');
+          // Manual: user asked for it, count now. Auto: count only once the card is
+          // actually on screen, so an unseen card (e.g. cleared by "Show N posts") isn't spent.
+          if (forceReplace) {
+            await this.recordResurfaceSeen(bookmark.id);
+          } else {
+            this.trackSeen(bookmark);
           }
-
-          await chrome.storage.local.set({ totalResurfaced: totalResurfaced + 1 });
 
           // Only inject one at a time, wait for next alarm cycle for more
           break;

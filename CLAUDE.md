@@ -31,7 +31,8 @@ This is a Chrome extension with no build step. To develop:
 
 Debug commands (run in Service Worker console):
 ```javascript
-manualResurface()  // Trigger immediate resurface
+manualResurface()  // Trigger immediate resurface (automatic path: mid-feed)
+resurfaceMedia()   // Resurface a random bookmark that has media
 showStats()        // Show bookmark statistics
 resetStats()       // Clear cooldowns
 checkAlarm()       // Check alarm status
