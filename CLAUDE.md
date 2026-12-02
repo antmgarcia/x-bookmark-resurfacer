@@ -51,7 +51,7 @@ The extension maintains two versions of shared code due to Chrome's content scri
 ### Message Flow
 Communication uses `MESSAGE_TYPES` constants for all cross-context messaging:
 - Content scripts ↔ Service worker via `chrome.runtime.sendMessage`
-- Page script ↔ Content script via `window.postMessage` (validated: type must be string, queryId must match `[a-zA-Z0-9_-]+`, data must be object)
+- Page script ↔ Content script via `window.postMessage` (validated: type must be string, queryId must match `[a-zA-Z0-9_-]+`, operationName is `Bookmarks` or `BookmarkTimeline`, captured request URL must be on `x.com`/`api.x.com`, data must be object)
 - Cross-tab toast injection via `chrome.scripting.executeScript` (for stale content scripts)
 - `STORE_BOOKMARKS` validates input is an array with valid `id` fields before writing to IndexedDB
 
@@ -77,16 +77,19 @@ Communication uses `MESSAGE_TYPES` constants for all cross-context messaging:
 - Coordinates API interception, bookmark fetching, and injection
 - Manages session limits and visibility-aware toast queuing
 - Tracks `scriptInitTime` to prevent toasts on tabs opened after sync
+- Syncs directly when the bookmarks page loads or is navigated to in-app (the new client server-renders it, so there's nothing to intercept)
+- Counts automatic resurfaces only once seen (`trackSeen()`, IntersectionObserver ≥50%); manual resurfaces count immediately
+- Re-places an unseen automatic card after a "Show N posts" click (`reinjectUnseen()`)
 
 **Post Injector** (`content/post-injector.js`)
-- Creates native-looking post cards with full styling
-- Handles timeline DOM manipulation (virtual list aware)
+- Creates native-looking post cards matching X's 2026 UI: `X_ICONS` (SVG paths from X's sprite), engagement pills, 280-char preview with "Show more" (`truncatePostText()`), media grid (`createMediaGrid()`)
+- Placement: `top` (above the feed list) or `mid` (inside a post row below the viewport); see Resurface Placement below
 - Manages toast notifications (View, Reload, Go to Home, Scroll for more)
 
 **Bookmark Fetcher** (`content/bookmark-fetcher.js`)
-- Direct GraphQL API calls to X's bookmark endpoint
-- Query ID discovery and caching (7-day expiry)
-- Fallback query IDs for resilience
+- Direct GraphQL calls: `api.x.com/graphql/<id>/BookmarkTimeline?variables=…` (new client, no `features` param) or `x.com/i/api/graphql/<id>/Bookmarks` (old)
+- Query ID + operation + X's Relay variables cached from intercepted requests (7-day expiry)
+- Fallback queries (new `BookmarkTimeline` ID first) with default Relay provided variables (`BOOKMARK_TIMELINE_DEFAULT_VARIABLES`), so sync works without a prior interception
 
 **API Interceptor** (`content/api-interceptor.js`, `content/early-injector.js`)
 - Injected at `document_start` to intercept fetch responses
@@ -157,6 +160,14 @@ X uses three distinct themes, detected via `getComputedStyle(document.body).back
 - **Dark**: RGB < 30 → `#000000` (true black)
 
 CSS-based dark mode selectors (`prefers-color-scheme`, `data-theme`) do NOT work for X. All theme-aware styling must be applied **inline via JavaScript**. The CSS file `resurfaced.css` only contains toast styles and base classes — no dark mode CSS rules.
+
+### X Web Client (2026)
+X rebuilt its web app (Vite + React + Relay, TanStack Router with server rendering). What that means for this extension:
+- **Bookmarks page**: `/i/history` (folders `/i/history/bookmarks/<id>`, likes `/i/history/likes`). `/i/bookmarks` still routes.
+- **Server rendering**: a full load of `/i/history` streams the first page of results in the HTML, so the browser makes no `BookmarkTimeline` request to intercept. Only pagination and in-app navigation do. Hence the direct sync.
+- **Response shape** (parser accepts old and new): `entry_id` (was `entryId`), `content.content.tweet_results` (was `content.itemContent`), instructions tagged `__typename` (was `type`). Tweet text in `details.full_text` (long posts: `details.note_tweet.note_tweet_results.result.text`), date in `details.created_at_ms`, counts in `counts.*`, media in `media_entities2[]`. Text is cut to `display_text_range` to drop the trailing t.co media link.
+- **DOM**: almost no `data-testid`s. The feed is a TanStack virtual list (`main ul > li[data-index]`, absolutely positioned, each row measured by a ResizeObserver).
+- **Diagnosing future changes**: read the public bundle (`abs.twimg.com/x-web/x-web/entry-client-*.js`, crawl the Vite chunks) for Relay `params:{id,name}`, field selections and icon sprites. No login needed.
 
 ### Resurface Placement (new X client)
 - **Manual** (popup "Resurface Now", `forceReplace`) and **pending** bookmarks: card inserted above the feed `<ul>`.

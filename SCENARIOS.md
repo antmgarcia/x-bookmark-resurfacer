@@ -7,8 +7,9 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 ## 1. Bookmark Syncing
 
 ### 1.1 First-Time Sync
-- **Scenario**: User visits `/i/bookmarks` for the first time
-- **Behavior**: API interceptor captures bookmarks, stores in IndexedDB, shows "XX bookmarks synced" toast with "Scroll for more" button
+- **Scenario**: User opens History → Bookmarks (`/i/history`; old client `/i/bookmarks`) for the first time
+- **Behavior**: Content script fetches up to 50 bookmarks directly from X's API (the new client server-renders this page, so there is no browser request to intercept on load), stores them in IndexedDB, shows "XX bookmarks synced" toast with "Scroll for more" button. Pages loaded while scrolling are also captured by the API interceptor.
+- **In-app navigation**: Clicking History in X's sidebar (no page load) also triggers the sync
 - **Toast**: Blue toast with **total** bookmark count (not batch count) and scroll button
 - **Count**: Displays total bookmarks in database, updates as user scrolls and more are captured
 
@@ -25,9 +26,9 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 - **Stats Preserved**: Resurface stats (`resurfaced_count`, `last_resurfaced_at`, `bookmark_added_at`) are preserved on re-sync — cooldowns and retirement counters are never reset
 
 ### 1.4 Auto-Fetch (Background Sync)
-- **Scenario**: User has cached query ID, visits any X page
-- **Behavior**: If >1 hour since last fetch, auto-fetches up to 50 bookmarks silently
-- **Requirement**: Must have visited bookmarks page at least once to cache query ID
+- **Scenario**: User visits any X page
+- **Behavior**: If no bookmarks are stored or >1 hour since last fetch, auto-fetches up to 50 bookmarks silently
+- **Query ID**: Uses the cached one if present, otherwise built-in fallbacks (current `BookmarkTimeline` ID first), so no prior bookmarks-page visit is required
 
 ---
 
@@ -35,12 +36,13 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 
 ### 2.1 Automatic Resurfacing (Alarm-Based)
 - **Scenario**: User is on X home feed, alarm fires
-- **Behavior**: Random eligible bookmark injected at top of feed with "Resurfaced" chip
+- **Behavior**: Random eligible bookmark placed mid-feed (see 2.7) with "Resurfaced" chip
+- **Counting**: Stats (cooldown, resurface count) are recorded only once the card is seen (see 2.8)
 - **Timing**: First at 5 minutes after sync, then every 20 minutes (configurable)
 
 ### 2.2 Manual Resurfacing ("Resurface Now" Button)
 - **Scenario**: User clicks "Resurface Now" in popup
-- **Behavior**: Immediately injects bookmark, shows toast if scrolled down
+- **Behavior**: Immediately injects bookmark at the top of the feed, shows toast if scrolled down; counted immediately
 - **Cooldown**: 3-minute cooldown between manual resurfaces
 
 ### 2.3 Multi-Tab Resurfacing
@@ -63,7 +65,27 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 - **Behavior**: Bookmark stored as pending silently (no toast)
 - **Deferred Injection**: When user navigates to home feed, pending bookmark injected automatically (1.5s after load)
 - **Note**: Unlike manual resurface, no notification is shown to avoid being intrusive
+- **Placement**: Pending bookmarks go to the top (the user just arrived on Home)
 
+### 2.7 Mid-Feed Placement (Automatic, New X Client)
+- **Where**: Inside the first regular post row (`li[data-index]`) whose top is below the viewport, relative to where the user currently is, so it's the next thing they scroll to
+- **Skips**: Ad rows ("Ad"/"Promoted" label) and rows without a post link
+- **Why inside a row**: X's virtual list positions rows absolutely and re-measures each row with a ResizeObserver; growing an existing row shifts the rows below it, while an extra row of our own would be overlapped
+- **Deep scroll**: If no post is loaded below the viewport and the user is scrolled down, the card attaches to the lowest loaded post
+- **Fallback**: Top of the feed if no suitable row exists near the top of the page
+- **Virtualization**: When X unmounts the host row (scrolled far away) the card goes with it; it's re-attached when that post's row mounts again
+
+### 2.8 Seen-Based Counting
+- **Scenario**: Automatic card injected but the user never scrolls to it
+- **Behavior**: Not counted until ≥50% of the card is on screen (IntersectionObserver; doesn't fire while the tab is hidden)
+- **"Show N posts" before seen**: Card removed, then the same bookmark is placed again below the refreshed view ~2.5s later
+- **Navigation before seen**: Card dropped, not counted; bookmark stays eligible
+
+### 2.9 Card Content
+- **Long posts**: Text over 280 characters shows X's preview (cut at a word boundary + "…") with "Show more", which expands in place
+- **Media**: 1 item keeps its aspect ratio (max 510px tall), 2 side by side, 3 = one tall + two stacked, 4 = 2×2; videos/GIFs show the poster with a play/GIF badge; clicking opens the photo viewer or the post
+- **Media-only posts**: No text placeholder
+- **Action bar**: X's 2026 icons and engagement-pill layout
 ---
 
 ## 3. Toast Notifications
@@ -118,7 +140,7 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 
 ### 4.3 Tab Filtering for Sync Toast
 - **Tabs that GET toast**: Any X tab (home, post pages, profile, etc.)
-- **Tabs that DON'T get toast**: Bookmarks page (source of sync), discarded tabs, incomplete tabs
+- **Tabs that DON'T get toast**: Bookmarks page (`/i/history` or `/i/bookmarks`, source of sync), discarded tabs, incomplete tabs
 
 ### 4.4 Pending Bookmark Across Tabs
 - **Scenario**: User on post page, clicks "Resurface Now", no home feed open
@@ -182,7 +204,7 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 
 ### 7.1 Setup Screen
 - **When**: Never synced bookmarks
-- **Shows**: Instructions to visit bookmarks page
+- **Shows**: Instructions to open History → Bookmarks on X
 
 ### 7.2 Success Screen
 - **When**: Have synced bookmarks, X tab open
@@ -218,8 +240,8 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 
 ### 8.2 "Show XX posts" Button Click
 - **Scenario**: User clicks "Show 33 posts" in feed
-- **Behavior**: Resurfaced post removed (would be pushed down anyway)
-- **Detection**: Regex matches "Show/Mostrar" + number + "posts/publicaciones"
+- **Behavior**: Resurfaced post removed (would be pushed down anyway); an unseen automatic card is placed again (see 2.8)
+- **Detection**: Click on a button, `[role=button]` or feed row inside `main` (old client: `cellInnerDiv`) that isn't a post; text matches "Show/Mostrar/Ver" + number, or number + "posts/publicaciones/publicações"
 
 ### 8.3 URL Navigation (SPA)
 - **Scenario**: User navigates within X (SPA navigation)
@@ -231,12 +253,12 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 - **Behavior**: Graceful error handling, console message to refresh page
 
 ### 8.5 No Query ID Cached
-- **Scenario**: User never visited bookmarks page
-- **Behavior**: Auto-fetch skipped, user guided to bookmarks page first
+- **Scenario**: No query ID intercepted yet
+- **Behavior**: Fetcher tries built-in fallback queries (current `BookmarkTimeline` ID first) with default Relay variables
 
 ### 8.6 Query ID Expired
 - **Duration**: 7-day cache expiry
-- **Behavior**: Re-discovered on next bookmarks page visit
+- **Behavior**: Re-discovered from the next intercepted bookmarks request
 - **Fallback**: Multiple hardcoded query IDs tried if cached one fails
 
 ### 8.7 Theme Detection (3 Themes)
@@ -249,8 +271,8 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 
 ### 8.8 Virtualized Timeline (X's DOM)
 - **Challenge**: X uses virtual scrolling, DOM changes dynamically
-- **Solution**: Find tweet cells, navigate to virtual container, insert bookmark cell
-- **Position**: After "Show XX posts" button if present, otherwise before first tweet
+- **New client (2026)**: Feed is `main ul > li[data-index]` (TanStack virtual list, no `data-testid`s). Top placement inserts above the `<ul>`; mid placement appends inside a row (see 2.7)
+- **Old client**: Find `cellInnerDiv` cells, insert after "Show XX posts" if present, otherwise before the first tweet
 
 ### 8.9 Grace Period (No X Tab)
 - **Scenario**: Alarm fires but no X tab open
@@ -274,18 +296,20 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 ## 9. API Interception
 
 ### 9.1 Bookmark API Detection
-- **Endpoint**: `/i/api/graphql/*/Bookmarks`
-- **Method**: Fetch interception via early-injected script
+- **Endpoints**: `api.x.com/graphql/*/BookmarkTimeline` (new client) and `x.com/i/api/graphql/*/Bookmarks` (old client)
+- **Method**: Fetch/XHR interception via early-injected script (handles string, `URL` and `Request` arguments)
 - **Timing**: Injected at `document_start` before page loads
 
 ### 9.2 Query ID Discovery
-- **Source**: Intercepted from X's own API calls
+- **Source**: Intercepted from X's own API calls, together with the operation name and X's request variables (Relay provided variables)
 - **Storage**: Cached in `chrome.storage.local` for 7 days
 - **Fallback**: Multiple hardcoded query IDs if discovery fails
 
 ### 9.3 Tweet Extraction
-- **Path**: `data.bookmark_timeline_v2.timeline.instructions[].entries[].content.itemContent.tweet_results.result`
-- **Handles**: Nested structures, tombstones, missing data
+- **Old path**: `data.bookmark_timeline_v2.timeline.instructions[].entries[].content.itemContent.tweet_results.result`
+- **New path**: same root, `entries[].entry_id` + `content.content.tweet_results.result`; instructions tagged `__typename`
+- **New tweet fields**: text `details.full_text` (long posts `details.note_tweet…text`), date `details.created_at_ms`, counts `counts.*`, media `media_entities2[]`
+- **Handles**: Nested structures, `TweetWithVisibilityResults`, tombstones, missing data; trailing t.co media link removed via `display_text_range`
 
 ---
 
@@ -295,6 +319,8 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 |-----|---------|
 | `bookmarksQueryId` | Cached GraphQL query ID |
 | `queryIdTimestamp` | When query ID was cached |
+| `bookmarksOperation` | `Bookmarks` (old client) or `BookmarkTimeline` (new client) |
+| `bookmarksVariables` | X's request variables captured from an intercepted request (minus count/cursor) |
 | `lastAutoFetch` | Timestamp of last bookmark sync |
 | `syncToastAcknowledgedAt` | Prevents duplicate sync toasts |
 | `resurfaceInterval` | User's chosen interval (minutes) |
@@ -316,6 +342,8 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 - **Mitigation**: Content script validates all incoming messages:
   - `type` must be a string
   - `queryId` must match `[a-zA-Z0-9_-]+` (rejects injection payloads)
+  - `operationName` is normalized to `Bookmarks` or `BookmarkTimeline`
+  - Captured request URL must be on `x.com` or `api.x.com`; its `variables` must parse to a plain object
   - `data` must be a non-null object
 
 ### 11.2 STORE_BOOKMARKS Validation
@@ -337,7 +365,8 @@ This document covers all scenarios, use cases, and edge cases handled by the ext
 Run in Service Worker console (`chrome://extensions` > service worker):
 
 ```javascript
-manualResurface()  // Trigger immediate resurface
+manualResurface()  // Trigger immediate resurface (automatic path: mid-feed)
+resurfaceMedia()   // Resurface a random bookmark that has media
 showStats()        // Show bookmark statistics
 resetStats()       // Clear all cooldowns and stats
 checkAlarm()       // Check alarm status and timing

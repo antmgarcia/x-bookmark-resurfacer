@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: January 9, 2026**
+**Last updated: December 2, 2026**
 
 ## Overview
 
@@ -21,7 +21,7 @@ The extension does not:
 All data is stored locally on your device using browser APIs:
 
 ### IndexedDB
-- **What**: Your bookmarked tweets (ID, author, text, metrics)
+- **What**: Your bookmarked posts (ID, author, text, metrics, and links to their images/video previews on X's servers)
 - **Why**: To resurface bookmarks in your feed
 - **Where**: Local browser storage only
 - **Retention**: Until you uninstall the extension or clear browser data
@@ -44,7 +44,7 @@ All data is stored locally on your device using browser APIs:
 ## Data Access
 
 The extension only accesses:
-- X/Twitter bookmark API responses (to capture your bookmarks)
+- Your own bookmarks, from X's API (`x.com` / `api.x.com`), using your existing X session, the same requests X's website makes
 - X/Twitter page DOM (to inject resurfaced posts)
 
 The extension never accesses:
