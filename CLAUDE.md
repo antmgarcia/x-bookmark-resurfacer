@@ -156,6 +156,12 @@ X uses three distinct themes, detected via `getComputedStyle(document.body).back
 
 CSS-based dark mode selectors (`prefers-color-scheme`, `data-theme`) do NOT work for X. All theme-aware styling must be applied **inline via JavaScript**. The CSS file `resurfaced.css` only contains toast styles and base classes — no dark mode CSS rules.
 
+### Resurface Placement (new X client)
+- **Manual** (popup "Resurface Now", `forceReplace`) and **pending** bookmarks: card inserted above the feed `<ul>`.
+- **Automatic** (alarm, and `manualResurface()` in the SW console): card appended *inside* the first regular post row (`li[data-index]`) below the viewport. Never insert our own `<li>`: X's TanStack virtual list positions rows absolutely and would overlap it; growing an existing row is re-measured by its ResizeObserver.
+- `watchAnchor()` re-attaches the card when X remounts the host row. Discriminator: an unmounted row leaves `card.parentElement` = detached li; `card.remove()` leaves it `null` (ends the watch).
+- Ad detection is a text heuristic (`Ad`/`Promoted` label) — see `isPromotedRow()`.
+
 ### Pending Bookmark Flow
 When resurface is triggered but user isn't on home feed:
 1. Bookmark stored in `chrome.storage.local` as `pendingResurfaceBookmark`

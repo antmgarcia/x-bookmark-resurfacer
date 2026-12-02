@@ -9,6 +9,7 @@ class PostInjector {
     this.isInjecting = false;
     this.lastInjectionTime = 0;
     this.activeToast = null;
+    this.anchorWatch = null; // { cell, postId, observer } for mid-feed cards
   }
 
   /**
@@ -264,7 +265,7 @@ class PostInjector {
    * Clean up any broken/empty resurfaced elements
    */
   cleanupBrokenInjections() {
-    const resurfaced = document.querySelectorAll('[data-resurfaced-cell]');
+    const resurfaced = document.querySelectorAll('[data-resurfaced-cell]:not([data-anchor-post-id])');
     let removed = 0;
 
     resurfaced.forEach(el => {
@@ -290,8 +291,10 @@ class PostInjector {
 
   /**
    * Inject a bookmark into the timeline
+   * @param {'top'|'mid'} placement - 'top' above the feed (manual), 'mid' inside the feed (auto).
+   *   'mid' only applies to the new X client and falls back to 'top'.
    */
-  async injectBookmark(bookmark) {
+  async injectBookmark(bookmark, placement = 'top') {
     try {
       // Clean up any broken injections first
       this.cleanupBrokenInjections();
@@ -319,7 +322,7 @@ class PostInjector {
         return false;
       }
 
-      const success = await this.insertBookmark(timeline, bookmark);
+      const success = await this.insertBookmark(timeline, bookmark, placement);
 
       if (success) {
         this.injectedBookmarkIds.add(bookmark.id);
@@ -389,7 +392,7 @@ class PostInjector {
   /**
    * Insert bookmark into timeline
    */
-  async insertBookmark(timeline, bookmark) {
+  async insertBookmark(timeline, bookmark, placement = 'top') {
     // Check if already in DOM
     if (document.querySelector(`[data-bookmark-id="${bookmark.id}"]`)) {
       log('Bookmark already in DOM');
@@ -408,6 +411,7 @@ class PostInjector {
     if (!document.querySelector('article[data-testid="tweet"]')) {
       const feedList = this.findFeedList();
       if (feedList) {
+        if (placement === 'mid' && this.insertMidFeed(feedList, bookmark)) return true;
         return this.insertAboveFeedList(feedList, bookmark);
       }
     }
@@ -576,10 +580,23 @@ class PostInjector {
    * Insert a resurfaced card directly above the new client's feed list
    */
   insertAboveFeedList(feedList, bookmark) {
+    const bookmarkCell = this.prepareNewClientCell(bookmark);
+    if (!bookmarkCell) return false;
+
+    this.stopAnchorWatch();
+    feedList.insertAdjacentElement('beforebegin', bookmarkCell);
+    log('Inserted above new-client feed list');
+    return true;
+  }
+
+  /**
+   * Build a resurfaced card styled for the new X client
+   */
+  prepareNewClientCell(bookmark) {
     const bookmarkCell = this.createBookmarkCell(bookmark);
     if (!bookmarkCell) {
       logError('Failed to create bookmark cell');
-      return false;
+      return null;
     }
 
     bookmarkCell.setAttribute('data-resurfaced-cell', 'true');
@@ -591,10 +608,111 @@ class PostInjector {
       margin: 0 !important;
       font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
     `;
+    return bookmarkCell;
+  }
 
-    feedList.insertAdjacentElement('beforebegin', bookmarkCell);
-    log('Inserted above new-client feed list');
+  /**
+   * Mid-feed placement for the new X client.
+   * The feed is a TanStack virtual list: every <li data-index> row is measured with a
+   * ResizeObserver. Appending the card INSIDE a real row makes X re-measure that row and
+   * shift the rows below it, so nothing overlaps (inserting our own row would not).
+   * We pick a row just below the viewport so nothing jumps on screen.
+   */
+  insertMidFeed(feedList, bookmark) {
+    const anchor = this.findMidFeedAnchor(feedList);
+    if (!anchor) {
+      log('No mid-feed anchor below the viewport, falling back to top');
+      return false;
+    }
+
+    const bookmarkCell = this.prepareNewClientCell(bookmark);
+    if (!bookmarkCell) return false;
+
+    bookmarkCell.setAttribute('data-anchor-post-id', anchor.postId);
+    this.stopAnchorWatch();
+    anchor.row.appendChild(bookmarkCell);
+    this.watchAnchor(bookmarkCell, anchor.postId);
+    log('Inserted mid-feed after post', anchor.postId);
     return true;
+  }
+
+  /**
+   * First regular post row whose top is below the viewport (rows sorted by position)
+   */
+  findMidFeedAnchor(feedList) {
+    const viewportBottom = window.innerHeight;
+    const rows = [...feedList.querySelectorAll(':scope > li[data-index]')]
+      .map(row => ({ row, top: row.getBoundingClientRect().top }))
+      .filter(r => r.top >= viewportBottom)
+      .sort((a, b) => a.top - b.top);
+
+    for (const { row } of rows) {
+      if (row.querySelector('[data-resurfaced-cell]')) continue;
+      if (this.isPromotedRow(row)) continue;
+      const postId = this.getRowPostId(row);
+      if (postId) return { row, postId };
+    }
+    return null;
+  }
+
+  /**
+   * The row's own post id, from its timestamp permalink (first <time> inside a status link)
+   */
+  getRowPostId(row) {
+    const link = row.querySelector('a[href*="/status/"] time')?.closest('a') ||
+      row.querySelector('a[href*="/status/"]');
+    return link?.getAttribute('href').match(/\/status\/(\d+)/)?.[1] || null;
+  }
+
+  /**
+   * ponytail: text heuristic for ad rows ("Ad"/"Promoted" label); replace with a real
+   * marker once we see one in the live DOM.
+   */
+  isPromotedRow(row) {
+    for (const el of row.querySelectorAll('span, div')) {
+      if (el.childElementCount === 0) {
+        const text = el.textContent.trim();
+        if (text === 'Ad' || text === 'Promoted') return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Keep a mid-feed card attached to its post while X virtualizes rows.
+   * When the host row scrolls far away, X unmounts the <li> and our card goes with it
+   * (card.parentElement is still the detached li). When X mounts that post's row again,
+   * re-append the card. card.remove() (dismiss, navigation, replace) leaves
+   * parentElement null, which ends the watch.
+   */
+  watchAnchor(cell, postId) {
+    const root = document.querySelector('main') || document.body;
+    const observer = new MutationObserver(() => {
+      if (!cell.parentElement) {
+        this.stopAnchorWatch();
+        return;
+      }
+      if (cell.isConnected) return;
+
+      const feedList = this.findFeedList();
+      if (!feedList) return;
+      for (const row of feedList.querySelectorAll(':scope > li[data-index]')) {
+        if (this.getRowPostId(row) === postId) {
+          row.appendChild(cell);
+          log('Re-attached mid-feed card to post', postId);
+          return;
+        }
+      }
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    this.anchorWatch = { cell, postId, observer };
+  }
+
+  stopAnchorWatch() {
+    if (this.anchorWatch) {
+      this.anchorWatch.observer.disconnect();
+      this.anchorWatch = null;
+    }
   }
 
   /**

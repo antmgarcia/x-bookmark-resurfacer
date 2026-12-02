@@ -16,6 +16,9 @@ All notable changes to X Bookmark Resurfacer will be documented in this file.
   - Post text, date and counts read from the new tweet shape (`details.full_text`, `details.note_tweet`, `details.created_at_ms`, `counts.*`) — fixes "No text available" and "0s" on resurfaced cards.
 - **Discovered query ID now actually reused** - it was saved without `queryIdTimestamp`, so the fetcher ignored it.
 
+### Added
+- **Mid-feed resurfacing (new X client)** - Automatic resurfaces now appear inside the feed, attached to the first regular post just below the viewport (ads skipped). The card is appended inside that post's `<li>` row, so X's virtual list (ResizeObserver per row) re-measures it and shifts the rows below — no overlap. If X unmounts the row while scrolling, the card is re-attached when the post's row mounts again. Manual "Resurface Now" and pending bookmarks still go to the top; no suitable row → top.
+
 ### Changed
 - **Welcome page redesign** - X-style white feed column with full-height hairlines instead of the gradient background and floating card. Content block vertically centered; blue chip, black primary button, very soft gradient only in the header (Welcome) or top of the column (Ready). Step 1 copy points to History → Bookmarks.
 

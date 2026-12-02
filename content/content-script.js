@@ -491,7 +491,8 @@ class BookmarkResurfacerContent {
         log('Found pending bookmark to inject:', response.bookmark.id);
         // Give timeline a moment to fully load, then inject (don't force replace)
         setTimeout(async () => {
-          await this.injectBookmarksIntoFeed([response.bookmark], false);
+          // User just arrived on home for this bookmark: show it at the top
+          await this.injectBookmarksIntoFeed([response.bookmark], false, 'top');
         }, 1500);
       }
     } catch (error) {
@@ -600,9 +601,10 @@ class BookmarkResurfacerContent {
    * Inject bookmarks into feed
    * @param {Array} bookmarks - Bookmarks to inject
    * @param {boolean} forceReplace - If true, replace existing resurfaced post and skip cooldown
+   * @param {'top'|'mid'} placement - Manual resurfaces stay on top; automatic ones go mid-feed
    * @returns {Object} Result with injected status and reason if failed
    */
-  async injectBookmarksIntoFeed(bookmarks, forceReplace = false) {
+  async injectBookmarksIntoFeed(bookmarks, forceReplace = false, placement = forceReplace ? 'top' : 'mid') {
     if (!bookmarks || bookmarks.length === 0) {
       log('No bookmarks to inject');
       return { injected: false, reason: 'no_bookmarks' };
@@ -667,7 +669,7 @@ class BookmarkResurfacerContent {
         // Check if scrolled down before injection (for toast decision)
         const wasScrolledDown = this.injector.isScrolledDown();
 
-        const success = await this.injector.injectBookmark(bookmark);
+        const success = await this.injector.injectBookmark(bookmark, placement);
 
         if (success) {
           this.injectedBookmarks.add(bookmark.id);
