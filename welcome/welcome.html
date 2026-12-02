@@ -10,33 +10,72 @@
       box-sizing: border-box;
     }
 
+    :root {
+      --line: #eff3f4; /* X's light-mode divider */
+    }
+
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       color: #0f1419;
-      background: linear-gradient(135deg, #ffffff 0%, #e8f4fc 50%, #d4ecfb 100%);
+      background: #ffffff;
       min-height: 100vh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      padding: 40px 20px;
     }
 
+    /* X feed column: full-height hairlines left/right, hairlines between sections */
     .container {
       background: #ffffff;
-      border-radius: 16px;
-      box-shadow: 0 4px 24px rgba(22, 105, 162, 0.12);
-      max-width: 480px;
-      width: 100%;
-      overflow: hidden;
+      max-width: 600px;
+      min-height: 100vh;
+      margin: 0 auto;
+      border-left: 1px solid var(--line);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
       position: relative;
+    }
+
+    /* Content block, vertically centered in the column above the footer */
+    .stack {
+      position: relative;
+    }
+
+    /* Equal spacers above and below the block keep it centered; the top one is a
+       real box so the Ready screen can paint the header gradient into it */
+    .container::before,
+    .container::after {
+      content: "";
+      flex: 1;
+    }
+    .container::after { order: 1; }
+    .footer { order: 2; }
+
+    .container:has(#setupSteps.hidden)::before {
+      background: linear-gradient(180deg, #ffffff 0%, #f6fbff 100%);
+    }
+
+    .header, .content, .synced-content, .action-section {
+      animation: enter 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .content, .synced-content { animation-delay: 60ms; }
+    .action-section { animation-delay: 120ms; }
+
+    @keyframes enter {
+      from { opacity: 0; transform: translateY(8px); filter: blur(2px); }
+      to { opacity: 1; transform: none; filter: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .header, .content, .synced-content, .action-section { animation: none; }
+      .action-button { transition: none; }
     }
 
     .welcome-flag {
       position: absolute;
       top: 18px;
       left: 0;
-      background: #FAD51A;
-      color: #0f1419;
+      z-index: 1; /* above the animated header layer */
+      background: #1d9bf0;
+      color: #ffffff;
       font-size: 11px;
       font-weight: 700;
       letter-spacing: 0.5px;
@@ -45,8 +84,10 @@
     }
 
     .header {
-      background: linear-gradient(180deg, #ffffff 0%, #f0f8ff 100%);
-      padding: 40px 32px 32px;
+      /* Very soft version of the original header gradient */
+      background: linear-gradient(180deg, #ffffff 0%, #f6fbff 100%);
+      padding: 56px 32px 32px;
+      border-bottom: 1px solid var(--line);
       text-align: center;
     }
 
@@ -121,7 +162,8 @@
     }
 
     .pin-instructions {
-      background: linear-gradient(135deg, #f7f9fa 0%, #e8f4fc 100%);
+      background: #f7f9f9;
+      box-shadow: inset 0 0 0 1px var(--line);
       border-radius: 12px;
       padding: 16px;
       margin-top: 8px;
@@ -151,25 +193,36 @@
     .action-section {
       padding: 24px 32px 32px;
       text-align: center;
-      border-top: 1px solid #eff3f4;
+      border-top: 1px solid var(--line);
     }
 
     .action-button {
       display: inline-block;
-      background: #1d9bf0;
+      background: #0f1419;
       color: white;
       padding: 14px 32px;
       border-radius: 24px;
       text-decoration: none;
       font-size: 16px;
       font-weight: 600;
-      transition: background-color 0.2s;
+      transition:
+        background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
       border: none;
       cursor: pointer;
     }
 
     .action-button:hover {
-      background: #1a8cd8;
+      background: #272c30;
+    }
+
+    .action-button:active {
+      transform: scale(0.98);
+    }
+
+    .action-button:focus-visible {
+      outline: 2px solid #0f1419;
+      outline-offset: 3px;
     }
 
     .footer {
@@ -177,7 +230,7 @@
       text-align: center;
       font-size: 13px;
       color: #536471;
-      border-top: 1px solid #eff3f4;
+      border-top: 1px solid var(--line);
     }
 
     .hidden {
@@ -185,7 +238,8 @@
     }
 
     .synced-content {
-      padding: 32px;
+      padding: 56px 32px 32px;
+      border-top: 1px solid var(--line); /* Ready screen: line above the chip */
       text-align: center;
     }
 
@@ -215,6 +269,7 @@
 </head>
 <body>
   <div class="container">
+    <div class="stack">
     <div class="welcome-flag">WELCOME</div>
     <div class="header">
       <div class="header-icon">
@@ -230,7 +285,7 @@
         <div class="step-number">1</div>
         <div class="step-content">
           <div class="step-title">Sync your bookmarks</div>
-          <div class="step-description">Visit your X bookmarks page once to sync them with the extension.</div>
+          <div class="step-description">Open History &rarr; Bookmarks on X once to sync them with the extension.</div>
         </div>
       </div>
 
@@ -268,7 +323,7 @@
     </div>
 
     <div class="action-section" id="setupAction">
-      <a href="https://x.com/i/bookmarks" target="_blank" class="action-button">
+      <a href="https://x.com/i/history" target="_blank" class="action-button">
         Go to Bookmarks
       </a>
     </div>
@@ -278,9 +333,10 @@
         Go to Home Feed
       </a>
     </div>
+    </div>
 
     <div class="footer">
-      X Bookmark Resurfacer &middot; v1.1.8
+      X Bookmark Resurfacer &middot; v1.1.9
     </div>
   </div>
 

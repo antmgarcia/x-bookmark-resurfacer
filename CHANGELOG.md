@@ -2,6 +2,34 @@
 
 All notable changes to X Bookmark Resurfacer will be documented in this file.
 
+## [1.1.9] - 2026-12-02
+
+### Fixed
+- **Sync and resurfacing broken by X's new web client** - X moved Bookmarks under the History tab (`/i/history`) and rebuilt its web app (Relay). The extension now handles both old and new clients:
+  - Interceptor recognizes the renamed `BookmarkTimeline` query on `api.x.com/graphql/<id>/BookmarkTimeline` (old `x.com/i/api/graphql/<id>/Bookmarks` still matched).
+  - Response parser accepts the new shape (`entry_id`, `content.content.tweet_results`, `__typename`) alongside the old one (`entryId`, `content.itemContent`, `type`).
+  - Auto-fetch calls the new endpoint, replaying the variables captured from X's own request; new persisted query ID added to fallbacks.
+  - Resurfaced card is inserted above X's new virtualized feed list (`<ul>` of `<li data-index>` rows) when the old `cellInnerDiv` markup is absent.
+  - Bookmarks page detection, popup/welcome links and the service-worker tab filter use `/i/history`.
+  - The new client server-renders the bookmarks page (first page of results is streamed in the HTML, no browser request to intercept). Opening the bookmarks page now always runs a direct sync, and auto-fetch no longer requires a previously intercepted query ID. Default Relay provided variables are sent until real ones are captured.
+  - In-app navigation to the bookmarks page (sidebar "History") now triggers a sync too.
+  - Post text, date and counts read from the new tweet shape (`details.full_text`, `details.note_tweet`, `details.created_at_ms`, `counts.*`) — fixes "No text available" and "0s" on resurfaced cards.
+- **Discovered query ID now actually reused** - it was saved without `queryIdTimestamp`, so the fetcher ignored it.
+
+### Added
+- **Mid-feed resurfacing (new X client)** - Automatic resurfaces now appear inside the feed, attached to the first regular post just below the viewport (ads skipped). The card is appended inside that post's `<li>` row, so X's virtual list (ResizeObserver per row) re-measures it and shifts the rows below — no overlap. If X unmounts the row while scrolling, the card is re-attached when the post's row mounts again. Manual "Resurface Now" and pending bookmarks still go to the top; no suitable row → top.
+- **Automatic resurfaces count only when seen** - Stats (cooldown, resurface count, retirement) are recorded once at least half the card is on screen (IntersectionObserver), not at injection. If "Show N posts" clears an unseen card, the same bookmark is placed again below the refreshed view. Deep in the feed with nothing loaded below the viewport, the card attaches to the lowest loaded post instead of the far-away top.
+- **"Show N posts" detection on the new client** - Click handler no longer depends on `cellInnerDiv`; also matches "N publicações".
+
+### Changed
+- **Resurfaced card action bar matches X's 2026 UI** - New icon set (reply, repost, heart, bar chart, filled bookmark, iOS share) taken from X's SVG sprites. Layout follows X's engagement buttons: reply/repost/like/views in equal flex cells, bookmark + share adjacent on the right, 36px pills with 10px padding and 18.75px icons, count 4px after the icon, hover tints the whole pill.
+- **Long posts resurface collapsed** - Text over 280 characters shows X's short version (cut at a word boundary + "…") with a "Show more" link that expands the full text in place.
+- **Media in resurfaced posts** - Photos, videos and GIFs render like X's feed (1 = own aspect ratio capped at 510px, 2 side by side, 3 = one tall + two stacked, 4 = 2x2; videos/GIFs show the poster with a play/GIF badge). Media read from `media_entities2` (new client) or `extended_entities` (old). The trailing t.co media link is removed from the text via `display_text_range`. Media-only posts no longer show "No text available". Debug helper `resurfaceMedia()` in the service worker console.
+- **Welcome page redesign** - X-style white feed column with full-height hairlines instead of the gradient background and floating card. Content block vertically centered; blue chip, black primary button, very soft gradient only in the header (Welcome) or top of the column (Ready). Step 1 copy points to History → Bookmarks.
+
+### Removed
+- Unused `getTweetCells`, `getTweetCellsBroad`, `getResurfacedPositions` from `post-injector.js`.
+
 ## [1.1.8] - 2026-05-11
 
 ### Fixed

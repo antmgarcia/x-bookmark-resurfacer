@@ -3,17 +3,36 @@
  * Direct API calls to X's GraphQL endpoint
  */
 
+// Relay "provided variables" the new client adds to every BookmarkTimeline request
+// (feature flags). Used only until we capture X's real values from an intercepted request.
+// ponytail: copied from X's bundle (Dec 2026); refresh if X adds new ones and requests 400.
+const BOOKMARK_TIMELINE_DEFAULT_VARIABLES = {
+  __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
+  __relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider: false,
+  __relay_internal__pv__replydownvoteenabledrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider: false,
+  __relay_internal__pv__liveeventpostcontextenabledrelayprovider: false,
+  __relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider: false,
+  __relay_internal__pv__timelineuserbioautotranslationrelayprovider: false
+};
+
 class BookmarkFetcher {
   constructor() {
-    this.fallbackQueryIds = [
-      'kg_eDwF_ttJXsAaMYczXWA',
-      'tmd4ifV8RHltzn8ymGg1aw',
-      'gkjsKepM6gl_HmFWoWKfgg'
+    // New client (2026) uses api.x.com/graphql/<id>/BookmarkTimeline; old ids kept for the old client
+    this.fallbackQueries = [
+      { id: 'PJzmTOLZfs70TxX8YLBq-A', operation: 'BookmarkTimeline' },
+      { id: 'kg_eDwF_ttJXsAaMYczXWA', operation: 'Bookmarks' },
+      { id: 'tmd4ifV8RHltzn8ymGg1aw', operation: 'Bookmarks' },
+      { id: 'gkjsKepM6gl_HmFWoWKfgg', operation: 'Bookmarks' }
     ];
 
     this.authToken = 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
     this.csrfToken = null;
     this.discoveredQueryId = null;
+    this.operation = 'Bookmarks';
+    this.extraVariables = null; // Relay provided variables captured from X's own request
   }
 
   /**
@@ -39,12 +58,18 @@ class BookmarkFetcher {
    */
   async getCachedQueryId() {
     try {
-      const result = await chrome.storage.local.get(['bookmarksQueryId', 'queryIdTimestamp']);
+      const result = await chrome.storage.local.get([
+        'bookmarksQueryId', 'queryIdTimestamp', 'bookmarksOperation', 'bookmarksVariables'
+      ]);
 
       if (result.bookmarksQueryId && result.queryIdTimestamp) {
         const ageHours = (Date.now() - result.queryIdTimestamp) / (1000 * 60 * 60);
         if (ageHours < 168) { // 7 days
-          return result.bookmarksQueryId;
+          return {
+            id: result.bookmarksQueryId,
+            operation: result.bookmarksOperation === 'BookmarkTimeline' ? 'BookmarkTimeline' : 'Bookmarks',
+            variables: result.bookmarksVariables || null
+          };
         }
       }
       return null;
@@ -57,10 +82,11 @@ class BookmarkFetcher {
   /**
    * Cache a working query ID
    */
-  async cacheQueryId(queryId) {
+  async cacheQueryId(query) {
     try {
       await chrome.storage.local.set({
-        bookmarksQueryId: queryId,
+        bookmarksQueryId: query.id,
+        bookmarksOperation: query.operation,
         queryIdTimestamp: Date.now()
       });
     } catch (error) {
@@ -95,6 +121,14 @@ class BookmarkFetcher {
    * Build GraphQL URL
    */
   buildBookmarksUrl(queryId, count = 20, cursor = null) {
+    if (this.operation === 'BookmarkTimeline') {
+      // New client: GET api.x.com, variables only (no features param)
+      const variables = { ...(this.extraVariables || BOOKMARK_TIMELINE_DEFAULT_VARIABLES), count };
+      if (cursor) variables.cursor = cursor;
+      const params = new URLSearchParams({ variables: JSON.stringify(variables) });
+      return `https://api.x.com/graphql/${queryId}/BookmarkTimeline?${params.toString()}`;
+    }
+
     const variables = {
       count: count,
       includePromotedContent: true
@@ -115,9 +149,11 @@ class BookmarkFetcher {
   /**
    * Test if a query ID works
    */
-  async testQueryId(queryId) {
+  async testQueryId(query) {
+    this.operation = query.operation;
+    this.extraVariables = query.variables || null;
     try {
-      const url = this.buildBookmarksUrl(queryId, 1);
+      const url = this.buildBookmarksUrl(query.id, 1);
       const response = await fetch(url, {
         method: 'GET',
         headers: {
@@ -146,24 +182,24 @@ class BookmarkFetcher {
    */
   async findWorkingQueryId() {
     // Try cached ID first
-    const cachedId = await this.getCachedQueryId();
-    if (cachedId) {
+    const cached = await this.getCachedQueryId();
+    if (cached) {
       log('Using cached query ID');
-      if (await this.testQueryId(cachedId)) {
-        this.discoveredQueryId = cachedId;
-        return cachedId;
+      if (await this.testQueryId(cached)) {
+        this.discoveredQueryId = cached.id;
+        return cached.id;
       }
       log('Cached query ID failed, trying fallbacks');
     }
 
-    // Try fallback IDs
-    for (const queryId of this.fallbackQueryIds) {
-      log(`Testing query ID: ${queryId.substring(0, 8)}...`);
-      if (await this.testQueryId(queryId)) {
+    // Try fallback IDs (testQueryId leaves this.operation set to the one that worked)
+    for (const query of this.fallbackQueries) {
+      log(`Testing query ID: ${query.id.substring(0, 8)}... (${query.operation})`);
+      if (await this.testQueryId(query)) {
         log('Found working query ID');
-        await this.cacheQueryId(queryId);
-        this.discoveredQueryId = queryId;
-        return queryId;
+        await this.cacheQueryId(query);
+        this.discoveredQueryId = query.id;
+        return query.id;
       }
     }
 
@@ -185,7 +221,7 @@ class BookmarkFetcher {
       const queryId = await this.findWorkingQueryId();
       if (!queryId) {
         logError('No working query ID found');
-        log('Visit https://x.com/i/bookmarks to capture bookmarks manually');
+        log('Visit https://x.com/i/history to capture bookmarks manually');
         return [];
       }
 
@@ -218,7 +254,7 @@ class BookmarkFetcher {
           if (!response.ok) {
             logError(`HTTP ${response.status}`);
             if (response.status === 400 || response.status === 403) {
-              await chrome.storage.local.remove(['bookmarksQueryId', 'queryIdTimestamp']);
+              await chrome.storage.local.remove(['bookmarksQueryId', 'queryIdTimestamp', 'bookmarksOperation', 'bookmarksVariables']);
             }
             break;
           }
@@ -234,15 +270,9 @@ class BookmarkFetcher {
           if (allBookmarks.length >= maxBookmarks) break;
 
           // Get next cursor
-          const instructions = data?.data?.bookmark_timeline_v2?.timeline?.instructions || [];
-          const cursorEntry = instructions.find(i => i.type === 'TimelineAddEntries')
-            ?.entries?.find(e => e.entryId?.startsWith('cursor-bottom'));
-
-          if (cursorEntry?.content?.value) {
-            cursor = cursorEntry.content.value;
-          } else {
-            break;
-          }
+          const nextCursor = getBottomCursor(data);
+          if (!nextCursor || nextCursor === cursor) break;
+          cursor = nextCursor;
 
           // Rate limiting
           await new Promise(r => setTimeout(r, 500));

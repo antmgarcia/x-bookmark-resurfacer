@@ -3,7 +3,7 @@
  * Main orchestration script for the extension
  */
 
-log('Content script loading v1.1.8');
+log('Content script loading v1.1.9');
 log('Page URL:', window.location.href);
 
 class BookmarkResurfacerContent {
@@ -23,6 +23,7 @@ class BookmarkResurfacerContent {
     this.hasShownScrollToast = false; // Flag to show "scroll for more" toast only once per page
     this.acknowledgedSyncTimestamp = 0; // Track which sync we've shown toast for (per-tab)
     this.scriptInitTime = Date.now(); // Track when this content script started
+    this.unseenAuto = null; // { bookmark, observer } auto-resurfaced card not yet seen by the user
     this.init();
   }
 
@@ -85,14 +86,15 @@ class BookmarkResurfacerContent {
    */
   async shouldAutoFetch() {
     try {
-      const result = await chrome.storage.local.get(['lastAutoFetch', 'bookmarksQueryId']);
-
-      // Only auto-fetch if we have a cached query ID
-      if (!result.bookmarksQueryId) {
-        log('No cached query ID - visit bookmarks page first');
-        return false;
+      // New X client renders the bookmarks page server-side, so there's no browser request
+      // for the interceptor to catch on page load. Fetch ourselves (fallback query IDs cover
+      // the no-cached-ID case) and always sync when the user opens the bookmarks page.
+      if (this.isBookmarksPage()) {
+        log('On bookmarks page - will sync');
+        return true;
       }
 
+      const result = await chrome.storage.local.get(['lastAutoFetch']);
       const lastFetch = result.lastAutoFetch || 0;
       const hoursSinceLastFetch = (Date.now() - lastFetch) / (1000 * 60 * 60);
 
@@ -149,21 +151,14 @@ class BookmarkResurfacerContent {
           bookmarks: bookmarks
         });
 
+        const totalCount = response?.count || bookmarks.length;
         await chrome.storage.local.set({
           lastAutoFetch: Date.now(),
-          bookmarkCount: response?.count || bookmarks.length
+          bookmarkCount: totalCount
         });
 
         log('Bookmarks stored successfully');
-
-        // Trigger immediate resurface (matches intercept path behavior)
-        try {
-          await chrome.runtime.sendMessage({
-            type: MESSAGE_TYPES.TRIGGER_RESURFACE
-          });
-        } catch {
-          // Will resurface on next alarm
-        }
+        await this.onBookmarksStored(totalCount);
       } else {
         log('Auto-fetch returned no bookmarks');
       }
@@ -171,6 +166,96 @@ class BookmarkResurfacerContent {
       logError('Error during auto-fetch:', error);
     } finally {
       this.isFetching = false;
+    }
+  }
+
+  /**
+   * Count a resurface: stats (cooldown/retirement) and first-ever celebration toast
+   */
+  async recordResurfaceSeen(bookmarkId) {
+    chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.UPDATE_RESURFACE_STATS,
+      bookmarkId
+    }).catch(err => logError('Failed to update resurface stats:', err));
+
+    const { totalResurfaced = 0 } = await chrome.storage.local.get(['totalResurfaced']);
+
+    // First-ever resurface: show celebration toast
+    if (totalResurfaced === 0) {
+      this.injector.showInfoToast('Resurfacing active — more will appear as you browse');
+    }
+
+    await chrome.storage.local.set({ totalResurfaced: totalResurfaced + 1 });
+  }
+
+  /**
+   * Wait until at least half of an auto-resurfaced card is on screen, then count it.
+   * IntersectionObserver keeps observing the element if the injector moves it to a
+   * remounted row, and doesn't fire while the tab is hidden.
+   */
+  trackSeen(bookmark) {
+    this.stopSeenTracking();
+    const cell = document.querySelector(`[data-resurfaced-cell][data-bookmark-id="${bookmark.id}"]`);
+    if (!cell) {
+      this.recordResurfaceSeen(bookmark.id);
+      return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) {
+        log('Resurfaced post seen:', bookmark.id);
+        this.stopSeenTracking();
+        this.recordResurfaceSeen(bookmark.id).catch(() => {});
+      }
+    }, { threshold: 0.5 });
+    observer.observe(cell);
+    this.unseenAuto = { bookmark, observer };
+  }
+
+  stopSeenTracking() {
+    this.unseenAuto?.observer.disconnect();
+    this.unseenAuto = null;
+  }
+
+  /**
+   * "Show N posts" cleared an auto card before the user saw it: place the same
+   * bookmark again below the refreshed view, so the interval isn't lost.
+   * Delay lets X render the new posts (and clears the injector's 2s throttle).
+   */
+  reinjectUnseen(bookmark) {
+    setTimeout(async () => {
+      if (!this.isHomeFeed() || document.querySelector('[data-resurfaced-cell]')) return;
+      const success = await this.injector?.injectBookmark(bookmark, 'mid');
+      if (success) {
+        log('Re-placed unseen resurfaced post:', bookmark.id);
+        this.trackSeen(bookmark);
+      }
+    }, 2500);
+  }
+
+  /**
+   * Shared follow-up after bookmarks are stored (intercept and auto-fetch paths)
+   */
+  async onBookmarksStored(totalCount) {
+    if (this.isBookmarksPage()) {
+      // "N bookmarks synced" toast (only once)
+      if (!this.hasShownScrollToast) {
+        this.hasShownScrollToast = true;
+        this.showScrollForMoreToast(totalCount);
+      }
+
+      // Notify other X tabs about the sync
+      try {
+        await chrome.runtime.sendMessage({ type: MESSAGE_TYPES.NOTIFY_SYNC });
+      } catch {
+        // Non-critical, continue
+      }
+    }
+
+    try {
+      await chrome.runtime.sendMessage({ type: MESSAGE_TYPES.TRIGGER_RESURFACE });
+    } catch {
+      // Will resurface on next alarm
     }
   }
 
@@ -205,9 +290,15 @@ class BookmarkResurfacerContent {
     // Handle query ID discovery
     if (message.type === 'BOOKMARK_QUERY_ID_DISCOVERED') {
       if (typeof message.queryId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(message.queryId)) return;
-      log('Query ID discovered:', message.queryId);
+      const operation = message.operationName === 'BookmarkTimeline' ? 'BookmarkTimeline' : 'Bookmarks';
+      log('Query ID discovered:', message.queryId, operation);
       try {
-        await chrome.storage.local.set({ bookmarksQueryId: message.queryId });
+        await chrome.storage.local.set({
+          bookmarksQueryId: message.queryId,
+          bookmarksOperation: operation,
+          bookmarksVariables: this.extractRequestVariables(message.url),
+          queryIdTimestamp: Date.now()
+        });
         log('Query ID saved');
       } catch (error) {
         if (error.message?.includes('Extension context invalidated')) {
@@ -236,29 +327,7 @@ class BookmarkResurfacerContent {
 
           const totalCount = response?.count || tweets.length;
           log(`Bookmarks stored successfully! Count: ${totalCount}`);
-
-          // On bookmarks page, show "scroll for more" toast (only once)
-          if (this.isBookmarksPage() && !this.hasShownScrollToast) {
-            this.hasShownScrollToast = true;
-            this.showScrollForMoreToast(totalCount);
-          }
-
-          // Notify other X tabs about the sync
-          try {
-            await chrome.runtime.sendMessage({
-              type: MESSAGE_TYPES.NOTIFY_SYNC
-            });
-          } catch {
-            // Non-critical, continue
-          }
-
-          try {
-            await chrome.runtime.sendMessage({
-              type: MESSAGE_TYPES.TRIGGER_RESURFACE
-            });
-          } catch {
-            // Will resurface on next alarm
-          }
+          await this.onBookmarksStored(totalCount);
         } catch (error) {
           if (error.message?.includes('Extension context invalidated')) {
             console.warn('[X Bookmark Resurfacer] Extension was reloaded. Please refresh this page.');
@@ -365,26 +434,36 @@ class BookmarkResurfacerContent {
           log('Navigated to home feed, checking for pending bookmark');
           setTimeout(() => this.checkAndInjectPendingBookmark(), 1500);
         }
+
+        // In-app navigation to bookmarks page (sidebar "History"): init-time sync doesn't
+        // run again, and the new client may serve the timeline from its cache, so sync here
+        if (this.isBookmarksPage()) {
+          log('Navigated to bookmarks page, syncing');
+          this.autoFetchBookmarks();
+        }
       }
     }, 1000);
 
     // Listen for clicks on "Show XX posts" button
     document.addEventListener('click', (e) => {
-      const target = e.target.closest('[data-testid="cellInnerDiv"]');
-      if (!target) return;
+      // Old client: cellInnerDiv wrapper. New client (2026): a button or a feed row.
+      const target = e.target.closest('[data-testid="cellInnerDiv"], button, [role="button"], li[data-index]');
+      if (!target || !target.closest('main')) return;
 
-      // Must NOT contain a tweet (the Show posts button is not a tweet)
-      if (target.querySelector('article[data-testid="tweet"]')) return;
+      // Must NOT be a post (the Show posts button is not a tweet)
+      if (target.querySelector('article[data-testid="tweet"], a[href*="/status/"] time')) return;
 
       // Must be a small element (Show posts is typically short text)
       const text = (target.textContent || '').trim();
       if (text.length > 100) return; // Skip large elements
 
       // Match specific patterns: "Show 33 posts", "Mostrar 33 publicaciones", etc.
-      if (text.match(/^(show|mostrar|ver)\s+\d+/i) || text.match(/^\d+\s+(new\s+)?(posts?|publicaciones?)/i)) {
+      if (text.match(/^(show|mostrar|ver)\s+\d+/i) || text.match(/^\d+\s+(new\s+)?(posts?|publicaciones?|publicações)/i)) {
         log('"Show posts" clicked, removing resurfaced posts');
+        const unseen = this.unseenAuto?.bookmark;
         setTimeout(() => {
           this.removeResurfacedPosts();
+          if (unseen) this.reinjectUnseen(unseen);
         }, 100);
       }
     }, true);
@@ -396,6 +475,10 @@ class BookmarkResurfacerContent {
    * Remove all resurfaced posts from the DOM
    */
   removeResurfacedPosts() {
+    // Also stop re-attaching a mid-feed card whose row is currently unmounted,
+    // and stop waiting for an unseen card to be seen
+    this.injector?.stopAnchorWatch();
+    this.stopSeenTracking();
     const resurfaced = document.querySelectorAll('[data-resurfaced-cell]');
     resurfaced.forEach(el => el.remove());
     log(`Removed ${resurfaced.length} resurfaced post(s)`);
@@ -430,10 +513,31 @@ class BookmarkResurfacerContent {
   }
 
   /**
+   * Pull the GraphQL `variables` object out of an intercepted X API URL,
+   * minus count/cursor (the fetcher sets those). Returns null if untrusted/invalid.
+   */
+  extractRequestVariables(url) {
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.hostname !== 'x.com' && parsed.hostname !== 'api.x.com') return null;
+      const variables = JSON.parse(parsed.searchParams.get('variables'));
+      if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return null;
+      delete variables.count;
+      delete variables.cursor;
+      return variables;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Check if current page is the bookmarks page
+   * (old: /i/bookmarks, new client: /i/history and /i/history/bookmarks/<folder>)
    */
   isBookmarksPage() {
-    return window.location.href.includes('/i/bookmarks');
+    const path = window.location.pathname;
+    return path.startsWith('/i/bookmarks') ||
+      (path.startsWith('/i/history') && !path.startsWith('/i/history/likes'));
   }
 
   /**
@@ -459,7 +563,8 @@ class BookmarkResurfacerContent {
         log('Found pending bookmark to inject:', response.bookmark.id);
         // Give timeline a moment to fully load, then inject (don't force replace)
         setTimeout(async () => {
-          await this.injectBookmarksIntoFeed([response.bookmark], false);
+          // User just arrived on home for this bookmark: show it at the top
+          await this.injectBookmarksIntoFeed([response.bookmark], false, 'top');
         }, 1500);
       }
     } catch (error) {
@@ -552,7 +657,8 @@ class BookmarkResurfacerContent {
     const selectors = [
       '[aria-label*="Timeline"]',
       '[data-testid="primaryColumn"]',
-      'section[role="region"]'
+      'section[role="region"]',
+      'main' // new X client (2026) has no testids/aria timeline labels
     ];
 
     for (const selector of selectors) {
@@ -567,9 +673,10 @@ class BookmarkResurfacerContent {
    * Inject bookmarks into feed
    * @param {Array} bookmarks - Bookmarks to inject
    * @param {boolean} forceReplace - If true, replace existing resurfaced post and skip cooldown
+   * @param {'top'|'mid'} placement - Manual resurfaces stay on top; automatic ones go mid-feed
    * @returns {Object} Result with injected status and reason if failed
    */
-  async injectBookmarksIntoFeed(bookmarks, forceReplace = false) {
+  async injectBookmarksIntoFeed(bookmarks, forceReplace = false, placement = forceReplace ? 'top' : 'mid') {
     if (!bookmarks || bookmarks.length === 0) {
       log('No bookmarks to inject');
       return { injected: false, reason: 'no_bookmarks' };
@@ -581,7 +688,7 @@ class BookmarkResurfacerContent {
       if (forceReplace) {
         // Remove existing resurfaced posts when force replacing
         log('Force replacing existing resurfaced post(s)');
-        existingResurfaced.forEach(el => el.remove());
+        this.removeResurfacedPosts();
       } else {
         log('Resurfaced post already visible, skipping');
         return { injected: false, reason: 'already_visible' };
@@ -634,7 +741,7 @@ class BookmarkResurfacerContent {
         // Check if scrolled down before injection (for toast decision)
         const wasScrolledDown = this.injector.isScrolledDown();
 
-        const success = await this.injector.injectBookmark(bookmark);
+        const success = await this.injector.injectBookmark(bookmark, placement);
 
         if (success) {
           this.injectedBookmarks.add(bookmark.id);
@@ -653,19 +760,13 @@ class BookmarkResurfacerContent {
             }
           }
 
-          chrome.runtime.sendMessage({
-            type: MESSAGE_TYPES.UPDATE_RESURFACE_STATS,
-            bookmarkId: bookmark.id
-          }).catch(err => logError('Failed to update resurface stats:', err));
-
-          const { totalResurfaced = 0 } = await chrome.storage.local.get(['totalResurfaced']);
-
-          // First-ever resurface: show celebration toast
-          if (totalResurfaced === 0) {
-            this.injector.showInfoToast('Resurfacing active — more will appear as you browse');
+          // Manual: user asked for it, count now. Auto: count only once the card is
+          // actually on screen, so an unseen card (e.g. cleared by "Show N posts") isn't spent.
+          if (forceReplace) {
+            await this.recordResurfaceSeen(bookmark.id);
+          } else {
+            this.trackSeen(bookmark);
           }
-
-          await chrome.storage.local.set({ totalResurfaced: totalResurfaced + 1 });
 
           // Only inject one at a time, wait for next alarm cycle for more
           break;

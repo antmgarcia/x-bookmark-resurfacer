@@ -60,6 +60,21 @@ export function formatRelativeTime(timestamp) {
 }
 
 /**
+ * Get the bottom pagination cursor from a bookmarks response (old or new client shape)
+ */
+export function getBottomCursor(data) {
+  const instructions = data?.data?.bookmark_timeline_v2?.timeline?.instructions || [];
+  for (const instruction of instructions) {
+    for (const entry of instruction.entries || []) {
+      if ((entry.entryId || entry.entry_id)?.startsWith('cursor-bottom')) {
+        return entry.content?.value || entry.content?.content?.value || null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Format count for display (e.g., 1200 -> "1.2K")
  */
 export function formatCount(count) {
@@ -93,20 +108,52 @@ export function extractTweetsFromBookmarksResponse(data) {
     const tweets = [];
 
     for (const instruction of instructions) {
-      if (instruction.type !== 'TimelineAddEntries') continue;
+      // New client (Relay) tags unions with __typename instead of type
+      if ((instruction.type || instruction.__typename) !== 'TimelineAddEntries') continue;
 
       const entries = instruction.entries || [];
 
       for (const entry of entries) {
-        if (!entry.entryId?.startsWith('tweet-')) continue;
+        // Old: entryId + content.itemContent; new client (2026): entry_id + content.content
+        if (!(entry.entryId || entry.entry_id)?.startsWith('tweet-')) continue;
 
-        const tweetResult = entry.content?.itemContent?.tweet_results?.result;
+        const itemContent = entry.content?.itemContent || entry.content?.content;
+        const tweetResult = itemContent?.tweet_results?.result;
         if (!tweetResult) continue;
 
         const tweet = tweetResult.tweet || tweetResult;
-        if (!tweet?.legacy) continue;
+        if (!tweet?.rest_id) continue;
 
-        const legacy = tweet.legacy;
+        // Old client: everything in tweet.legacy. New client (2026): text/date in
+        // tweet.details, counts in tweet.counts, long posts in details.note_tweet.
+        const legacy = tweet.legacy || {};
+        const details = tweet.details || {};
+        const counts = tweet.counts || {};
+        const noteText = (details.note_tweet || tweet.note_tweet)?.note_tweet_results?.result?.text;
+        // Media: new client tweet.media_entities2, old client legacy.extended_entities/entities
+        const mediaSource = tweet.media_entities2 || legacy.extended_entities?.media || legacy.entities?.media || [];
+        const media = mediaSource
+          .filter(m => m?.media_url_https)
+          .map(m => ({
+            type: m.type || 'photo', // photo | video | animated_gif
+            url: m.media_url_https,
+            width: m.original_info?.width || null,
+            height: m.original_info?.height || null,
+            alt: m.ext_alt_text || ''
+          }));
+
+        // Display text: drop the trailing t.co link X appends for attached media
+        // (display_text_range, code points); long posts (note_tweet) don't carry it
+        let text = noteText || details.full_text || legacy.full_text || '';
+        const range = details.display_text_range || legacy.display_text_range;
+        if (!noteText && Array.isArray(range) && range.length === 2) {
+          text = Array.from(text).slice(range[0], range[1]).join('');
+        } else if (media.length > 0) {
+          text = text.replace(/\s*https:\/\/t\.co\/\w+\s*$/, '');
+        }
+
+        const createdAt = legacy.created_at ||
+          (details.created_at_ms ? new Date(Number(details.created_at_ms)).toISOString() : null);
         const userResult = tweet.core?.user_results?.result;
 
         if (!userResult) continue;
@@ -123,19 +170,19 @@ export function extractTweetsFromBookmarksResponse(data) {
 
         tweets.push({
           id: tweet.rest_id,
-          text: legacy.full_text,
-          created_at: legacy.created_at,
+          text: text.trimEnd(),
+          created_at: createdAt,
           author: {
             id: authorId,
             name: authorName,
             screen_name: authorScreenName,
             profile_image_url: authorAvatar
           },
-          media: legacy.entities?.media || [],
+          media,
           metrics: {
-            reply_count: legacy.reply_count || 0,
-            retweet_count: legacy.retweet_count || 0,
-            favorite_count: legacy.favorite_count || 0,
+            reply_count: counts.reply_count ?? legacy.reply_count ?? 0,
+            retweet_count: counts.retweet_count ?? legacy.retweet_count ?? 0,
+            favorite_count: counts.favorite_count ?? legacy.favorite_count ?? 0,
             view_count: tweet.views?.count || 0
           },
           bookmark_added_at: new Date().toISOString(),

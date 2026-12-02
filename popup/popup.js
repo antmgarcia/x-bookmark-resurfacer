@@ -1,5 +1,5 @@
 /**
- * X Bookmark Resurfacer - Popup Script (v1.1.8)
+ * X Bookmark Resurfacer - Popup Script (v1.1.9)
  * Controls the extension popup UI with interval display, settings, and manual trigger
  */
 

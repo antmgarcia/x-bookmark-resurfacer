@@ -31,7 +31,8 @@ This is a Chrome extension with no build step. To develop:
 
 Debug commands (run in Service Worker console):
 ```javascript
-manualResurface()  // Trigger immediate resurface
+manualResurface()  // Trigger immediate resurface (automatic path: mid-feed)
+resurfaceMedia()   // Resurface a random bookmark that has media
 showStats()        // Show bookmark statistics
 resetStats()       // Clear cooldowns
 checkAlarm()       // Check alarm status
@@ -88,7 +89,8 @@ Communication uses `MESSAGE_TYPES` constants for all cross-context messaging:
 
 **API Interceptor** (`content/api-interceptor.js`, `content/early-injector.js`)
 - Injected at `document_start` to intercept fetch responses
-- Captures bookmark data when user visits `/i/bookmarks`
+- Captures bookmark data when user visits `/i/history` (X's History > Bookmarks tab; old client: `/i/bookmarks`)
+- Matches both `Bookmarks` (old, `x.com/i/api/graphql`) and `BookmarkTimeline` (new client, `api.x.com/graphql`) operations
 - Discovers and caches working query IDs
 
 ### Toast System
@@ -122,6 +124,8 @@ Key chrome.storage.local entries:
 - `syncToastAcknowledgedAt`: Timestamp when user acknowledged sync toast (prevents duplicates)
 - `bookmarksQueryId`: Cached GraphQL query ID for bookmarks endpoint
 - `queryIdTimestamp`: When query ID was cached (7-day expiry)
+- `bookmarksOperation`: `Bookmarks` (old client) or `BookmarkTimeline` (new client)
+- `bookmarksVariables`: Relay variables captured from X's own bookmarks request (minus count/cursor), replayed by the fetcher
 - `pendingResurfaceBookmark`: Bookmark waiting to be injected when user navigates to home feed
 - `resurfaceInterval`: User's chosen interval in minutes (default: 20)
 - `bookmarkCount`: Total synced bookmarks in database
@@ -152,6 +156,12 @@ X uses three distinct themes, detected via `getComputedStyle(document.body).back
 - **Dark**: RGB < 30 → `#000000` (true black)
 
 CSS-based dark mode selectors (`prefers-color-scheme`, `data-theme`) do NOT work for X. All theme-aware styling must be applied **inline via JavaScript**. The CSS file `resurfaced.css` only contains toast styles and base classes — no dark mode CSS rules.
+
+### Resurface Placement (new X client)
+- **Manual** (popup "Resurface Now", `forceReplace`) and **pending** bookmarks: card inserted above the feed `<ul>`.
+- **Automatic** (alarm, and `manualResurface()` in the SW console): card appended *inside* the first regular post row (`li[data-index]`) below the viewport. Never insert our own `<li>`: X's TanStack virtual list positions rows absolutely and would overlap it; growing an existing row is re-measured by its ResizeObserver.
+- `watchAnchor()` re-attaches the card when X remounts the host row. Discriminator: an unmounted row leaves `card.parentElement` = detached li; `card.remove()` leaves it `null` (ends the watch).
+- Ad detection is a text heuristic (`Ad`/`Promoted` label) — see `isPromotedRow()`.
 
 ### Pending Bookmark Flow
 When resurface is triggered but user isn't on home feed:
