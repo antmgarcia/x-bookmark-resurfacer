@@ -2,16 +2,17 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Current State (v1.1.5)
+## Current State (v1.1.9)
 
-- **Version**: 1.1.5 (on `main` branch)
-- **Chrome Web Store**: v1.1.3 approved, v1.1.5 pending submission
+- **Version**: 1.1.9 (on `main` branch)
+- **Chrome Web Store**: v1.1.9 zip built 2026-12-02 (`1. releases/XBookmarkResurfacer-v1.1.9.zip`), not yet submitted
 - **GitHub**: https://github.com/antmgarcia/x-bookmark-resurfacer
 
 ### Recent Session Work
 - v1.1.2 (Jan 2026): Multi-tab sync, cross-tab toasts, three-theme support (Light/Dim/Dark)
 - v1.1.3 (Jan 2026): Fixed persistent resurfaced post bug, reload button, incremental scroll (4×3000px)
 - v1.1.4 (Jan-Feb 2026): Pending bookmark for alarm-based resurfaces; comprehensive audit fixing data-loss bug, race conditions, security hardening, and dead code cleanup
+- v1.1.9 (Dec 2026): Support for X's new web client (bookmarks under History at `/i/history`, `BookmarkTimeline` on `api.x.com`, server-rendered page so sync fetches directly); mid-feed placement for automatic resurfaces, counted only when seen; card matches X's 2026 UI (icons, engagement pills, "Show more", media grid); welcome page redesign
 
 ### Pending Items
 - Promo video for Chrome Web Store (screen recordings + CapCut editing)
